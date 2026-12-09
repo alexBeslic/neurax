@@ -66,7 +66,9 @@ architecture arch of neurax is
     generic (
         g_WIDTH      : natural := 32;
         g_ADDR_WIDTH : natural := 4;
-        g_DATA_ADDR_WIDTH : natural := 16
+        g_DATA_ADDR_WIDTH : natural := 16;
+        g_FRAME_HEIGHT : natural := 100;
+        g_FRAME_WIDTH  : natural := 100
     );
     port (
         clk_i                : in  std_logic;
@@ -85,6 +87,8 @@ architecture arch of neurax is
         neurax_operation_select_o    : out std_logic_vector(1 downto 0);
         neurax_start_operation_o     : out std_logic;
         neurax_configuration_valid_o : out std_logic;
+        neurax_frame_height_o        : out integer range 1 to MAX_HEIGHT;
+        neurax_frame_width_o         : out integer range 1 to MAX_WIDTH;
         neurax_conv_kernel_size_o    : out integer range 1 to MAX_KERNEL_SIZE;
         neurax_conv_stride_o         : out integer range 1 to 4;
         neurax_conv_padding_o        : out integer range 0 to MAX_KERNEL_SIZE/2;
@@ -184,6 +188,8 @@ architecture arch of neurax is
         tensor_size          : in  integer range 1 to MAX_TENSOR_SIZE;
         alpha                : in  std_logic_vector(DATA_WIDTH-1 downto 0);
         batch_size           : in  integer range 1 to MAX_BATCH_SIZE;
+        frame_height         : in  integer range 1 to MAX_HEIGHT := 100;
+        frame_width          : in  integer range 1 to MAX_WIDTH := 100;
         ram_rdaddress_o      : out std_logic_vector(g_DATA_ADDR_WIDTH-1 downto 0);
         ram_q_i              : in  std_logic_vector(g_WIDTH-1 downto 0);
         ram_wraddress_o      : out std_logic_vector(g_DATA_ADDR_WIDTH-1 downto 0);
@@ -203,6 +209,8 @@ architecture arch of neurax is
     signal neurax_operation_select    : std_logic_vector(1 downto 0);
     signal neurax_start_operation     : std_logic;
     signal neurax_configuration_valid: std_logic;
+    signal neurax_frame_height       : integer range 1 to MAX_HEIGHT;
+    signal neurax_frame_width        : integer range 1 to MAX_WIDTH;
 
     -- Convolution parameters
     signal neurax_conv_kernel_size    : integer;
@@ -266,7 +274,9 @@ begin
     generic map (
         g_WIDTH      => g_WIDTH,
         g_ADDR_WIDTH => g_ADDR_WIDTH,
-        g_DATA_ADDR_WIDTH => g_DATA_ADDR_WIDTH
+        g_DATA_ADDR_WIDTH => g_DATA_ADDR_WIDTH,
+        g_FRAME_HEIGHT => g_FB_HEIGHT,
+        g_FRAME_WIDTH => g_FB_WIDTH
     )
     port map (
         clk_i         => g_clk_i,
@@ -286,6 +296,8 @@ begin
         neurax_operation_select_o    => neurax_operation_select,
         neurax_start_operation_o     => neurax_start_operation,
         neurax_configuration_valid_o => neurax_configuration_valid,
+        neurax_frame_height_o => neurax_frame_height,
+        neurax_frame_width_o => neurax_frame_width,
 
         neurax_conv_kernel_size_o    => neurax_conv_kernel_size,
         neurax_conv_stride_o         => neurax_conv_stride,
@@ -423,6 +435,8 @@ begin
 
         -- Common config
         batch_size => neurax_batch_size,
+        frame_height => neurax_frame_height,
+        frame_width => neurax_frame_width,
 
         -- RAM Port B: connected to data_interface's port B
         ram_rdaddress_o => accel_ram_rdaddress,

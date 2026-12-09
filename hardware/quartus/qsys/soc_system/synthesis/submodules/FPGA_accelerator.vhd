@@ -102,6 +102,8 @@ entity FPGA_accelerator is
         alpha           : in std_logic_vector(DATA_WIDTH-1 downto 0);
 
         batch_size : in integer range 1 to MAX_BATCH_SIZE;
+        frame_height : in integer range 1 to MAX_HEIGHT := INPUT_HEIGHT;
+        frame_width  : in integer range 1 to MAX_WIDTH := INPUT_WIDTH;
 
         -- Shared RAM Port B Interface (directly drives dual-port RAM)
         ram_rdaddress_o : out std_logic_vector(15 downto 0);
@@ -134,6 +136,8 @@ architecture behavioral of FPGA_accelerator is
             ready          : out std_logic;
             config         : in  conv_config_t;
             batch_size     : in  integer range 1 to MAX_BATCH_SIZE;
+            frame_height   : in  integer range 1 to MAX_HEIGHT := INPUT_HEIGHT;
+            frame_width    : in  integer range 1 to MAX_WIDTH := INPUT_WIDTH;
             input_valid    : in  std_logic;
             input_data     : in  std_logic_vector(DATA_WIDTH-1 downto 0);
             input_addr     : out std_logic_vector(15 downto 0);
@@ -168,6 +172,8 @@ architecture behavioral of FPGA_accelerator is
             busy             : out std_logic;
             config           : in  pooling_config_t;
             batch_size       : in  integer range 1 to MAX_BATCH_SIZE;
+            frame_height     : in  integer range 1 to MAX_HEIGHT := INPUT_HEIGHT;
+            frame_width      : in  integer range 1 to MAX_WIDTH := INPUT_WIDTH;
             input_valid      : in  std_logic;
             input_data       : in  data_array_1d(0 to PARALLEL_CHANNELS-1);
             input_addr       : out std_logic_vector(19 downto 0);
@@ -367,17 +373,17 @@ begin
     pooling_config.channels  <= pool_channels;
 
     operation_layout_valid <= '1' when configuration_valid = '1' and
-        operation_fits_ram(operation_select, INPUT_HEIGHT, INPUT_WIDTH,
+        operation_fits_ram(operation_select, frame_height, frame_width,
             conv_kernel_size, conv_stride, conv_padding,
             conv_input_channels, conv_output_channels,
             pool_size, pool_stride, pool_channels, tensor_size, batch_size)
         else '0';
 
-    conv_weight_base <= INPUT_HEIGHT * INPUT_WIDTH * conv_input_channels * batch_size;
+    conv_weight_base <= frame_height * frame_width * conv_input_channels * batch_size;
     conv_bias_base <= conv_weight_base +
         conv_kernel_size * conv_kernel_size * conv_input_channels * conv_output_channels;
     conv_output_base <= conv_bias_base + conv_output_channels;
-    pool_output_base <= INPUT_HEIGHT * INPUT_WIDTH * pool_channels * batch_size;
+    pool_output_base <= frame_height * frame_width * pool_channels * batch_size;
     tensor_output_base <= tensor_size;
 
     -- =========================================================================
@@ -396,6 +402,8 @@ begin
             ready          => conv_ready,
             config         => conv_config,
             batch_size     => batch_size,
+            frame_height   => frame_height,
+            frame_width    => frame_width,
             input_valid    => conv_input_valid,
             input_data     => conv_input_data,
             input_addr     => conv_input_addr,
@@ -429,6 +437,8 @@ begin
             busy             => pool_busy,
             config           => pooling_config,
             batch_size       => batch_size,
+            frame_height     => frame_height,
+            frame_width      => frame_width,
             input_valid      => pool_input_valid,
             input_data       => pool_input_data,
             input_addr       => pool_input_addr,

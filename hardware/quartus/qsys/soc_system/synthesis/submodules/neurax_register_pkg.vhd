@@ -6,7 +6,7 @@ package neurax_register_pkg is
   --- register addresses
   constant c_REG_CMD    : unsigned(3 downto 0) := "0000"; -- Address 0: Command register
   constant c_REG_STATUS  : unsigned(3 downto 0) := "0001"; -- Address 1: Status register
-  constant c_REG_CONFIG  : unsigned(3 downto 0) := "0010"; -- Address 2: Config register
+  constant c_REG_CONFIG  : unsigned(3 downto 0) := "0010"; -- Address 2: [31:16] frame height, [15:0] frame width
   constant c_REG_CONV_CONFIG_0 : unsigned(3 downto 0) := "0011"; -- Address 3: Convolution config register 0
   constant c_REG_CONV_CONFIG_1 : unsigned(3 downto 0) := "0100"; -- Address 4: Convolution config register 1
   constant c_REG_POOL_CONFIG   : unsigned(3 downto 0) := "0101"; -- Address 5: Pooling config register

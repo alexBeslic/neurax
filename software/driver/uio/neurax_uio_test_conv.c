@@ -221,8 +221,16 @@ int neurax_uio_init(struct neurax_uio_ctx *ctx)
         goto err;
     }
 
-    msgdma_reset(ctx->m2s);
-    msgdma_reset(ctx->s2m);
+    if (msgdma_reset(ctx->m2s) < 0) {
+        fprintf(stderr, "m2s mSGDMA did not leave RESETTING state (CSR=0x%08x)\n",
+                ctx->m2s->csr_status);
+        goto err;
+    }
+    if (msgdma_reset(ctx->s2m) < 0) {
+        fprintf(stderr, "s2m mSGDMA did not leave RESETTING state (CSR=0x%08x)\n",
+                ctx->s2m->csr_status);
+        goto err;
+    }
 
     return 0;
 
@@ -377,6 +385,13 @@ static int poll_readback_complete(struct neurax_uio_ctx *ctx,
         if ((status & CSR_ST_BUSY) || (data_status & (1u << 1)))
             busy_seen = true;
 
+        if (data_status & NEURAX_DATA_SC_READ_ERROR) {
+            fprintf(stderr,
+                    "[DMA read] FPGA rejected read command (DATA_SC=0x%08x)\n",
+                    data_status);
+            return -1;
+        }
+
         if (status & (CSR_ST_STOPPED_ON_ERR | CSR_ST_STOPPED_EOP)) {
             fprintf(stderr,
                     "[DMA read] stopped: CSR=0x%08x fill=0x%08x resp=%u\n",
@@ -385,7 +400,8 @@ static int poll_readback_complete(struct neurax_uio_ctx *ctx,
         }
 
         if (busy_seen && !(status & CSR_ST_BUSY) &&
-            !(data_status & (1u << 1)))
+            !(data_status & (1u << 1)) &&
+            (ctx->s2m->csr_fill_lvl >> 16) == 0)
             return 0;
 
         usleep_ms(1);
@@ -422,9 +438,6 @@ static int readback_ram_chunk(struct neurax_uio_ctx *ctx,
     }
     const uint32_t destination = (uint32_t)(
         ctx->rx_phys + (uintptr_t)start_word * sizeof(uint32_t));
-    uint64_t deadline;
-    uint32_t data_status;
-
     ctx->neurax->reg_data_sc = 0;
     ctx->neurax->reg_data_read = read_command;
     __sync_synchronize();
@@ -436,35 +449,22 @@ static int readback_ram_chunk(struct neurax_uio_ctx *ctx,
     ctx->neurax->reg_data_sc = 1u << 31;
     __sync_synchronize();
 
-    deadline = now_us() + 100000u;
-    do {
-        data_status = ctx->neurax->reg_data_sc;
-        if (data_status & NEURAX_DATA_SC_READ_ERROR) {
-            fprintf(stderr,
-                    "[DMA read] FPGA rejected chunk start=%u count=%u "
-                    "(DATA_SC=0x%08x)\n",
-                    start_word, word_count, data_status);
-            return -1;
-        }
-        if (data_status & (1u << 1))
-            break;
-        usleep_ms(1);
-    } while (now_us() < deadline);
-
-    if (!(data_status & (1u << 1))) {
-        fprintf(stderr,
-                "[DMA read] FPGA did not start chunk at word %u "
-                "(reg_data_sc=0x%08x)\n",
-                start_word, data_status);
-        return -1;
-    }
-
+    /* A 4 KiB RAM read can finish before the next 1 ms polling wakeup.
+     * Do not require software to observe the FPGA's short BUSY pulse; the
+     * armed mSGDMA descriptor is the durable completion signal. */
     if (poll_readback_complete(ctx, DMA_TIMEOUT_US, true) < 0) {
         fprintf(stderr,
-                "[DMA read] chunk at word %u (%u words) did not complete\n",
-                start_word, word_count);
+                "[DMA read] chunk at word %u (%u words) did not complete "
+                "(read_cmd=0x%08x DATA_SC=0x%08x s2m_CSR=0x%08x "
+                "fill=0x%08x resp=0x%08x)\n",
+                start_word, word_count, read_command,
+                ctx->neurax->reg_data_sc, ctx->s2m->csr_status,
+                ctx->s2m->csr_fill_lvl, ctx->s2m->csr_resp_fill);
         return -1;
     }
+
+    /* Ensure the completed coherent DMA write is visible before userspace reads. */
+    __sync_synchronize();
 
     return 0;
 }

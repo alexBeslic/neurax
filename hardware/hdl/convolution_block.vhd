@@ -23,6 +23,8 @@ entity convolution_block is
         -- Configuration
         config : in conv_config_t;
         batch_size : in integer range 1 to MAX_BATCH_SIZE;
+        frame_height : in integer range 1 to MAX_HEIGHT := INPUT_HEIGHT;
+        frame_width  : in integer range 1 to MAX_WIDTH := INPUT_WIDTH;
         
         -- Input data interface
         input_valid : in std_logic;
@@ -110,15 +112,15 @@ architecture behavioral of convolution_block is
 
 begin
     
-    -- Izračunaj output dimenzije
-    output_height <= calculate_output_dim(INPUT_HEIGHT, config.kernel_size, config.padding, config.stride);
-    output_width <= calculate_output_dim(INPUT_WIDTH, config.kernel_size, config.padding, config.stride);
+    -- Calculate output dimensions
+    output_height <= calculate_output_dim(frame_height, config.kernel_size, config.padding, config.stride);
+    output_width <= calculate_output_dim(frame_width, config.kernel_size, config.padding, config.stride);
 
     input_in_bounds <= '1' when
         calculate_input_pos(out_h_cnt, config.stride, kh_cnt, config.padding) >= 0 and
-        calculate_input_pos(out_h_cnt, config.stride, kh_cnt, config.padding) < INPUT_HEIGHT and
+        calculate_input_pos(out_h_cnt, config.stride, kh_cnt, config.padding) < frame_height and
         calculate_input_pos(out_w_cnt, config.stride, kw_cnt, config.padding) >= 0 and
-        calculate_input_pos(out_w_cnt, config.stride, kw_cnt, config.padding) < INPUT_WIDTH
+        calculate_input_pos(out_w_cnt, config.stride, kw_cnt, config.padding) < frame_width
         else '0';
 
     -- Detect when kernel iteration for current output position is at its last element
@@ -263,18 +265,19 @@ begin
     end process;
     
     -- Address generation
-    process(current_state, batch_cnt, out_ch_cnt, out_h_cnt, out_w_cnt, 
-            in_ch_cnt, kh_cnt, kw_cnt, config, output_height, output_width)
+        process(current_state, batch_cnt, out_ch_cnt, out_h_cnt, out_w_cnt,
+            in_ch_cnt, kh_cnt, kw_cnt, config, output_height, output_width,
+            frame_height, frame_width)
         variable in_h_pos, in_w_pos : integer;
     begin
         -- Input address calculation
         in_h_pos := calculate_input_pos(out_h_cnt, config.stride, kh_cnt, config.padding);
         in_w_pos := calculate_input_pos(out_w_cnt, config.stride, kw_cnt, config.padding);
         
-        if in_h_pos >= 0 and in_h_pos < INPUT_HEIGHT and 
-           in_w_pos >= 0 and in_w_pos < INPUT_WIDTH then
+        if in_h_pos >= 0 and in_h_pos < frame_height and
+           in_w_pos >= 0 and in_w_pos < frame_width then
             input_addr <= std_logic_vector(to_unsigned(
-                ((batch_cnt * INPUT_HEIGHT + in_h_pos) * INPUT_WIDTH + in_w_pos) * 
+            ((batch_cnt * frame_height + in_h_pos) * frame_width + in_w_pos) *
                 config.input_channels + in_ch_cnt, 16));
         else
             input_addr <= (others => '0');

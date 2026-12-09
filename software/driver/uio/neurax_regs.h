@@ -24,6 +24,10 @@ typedef struct {
     const volatile uint32_t reg_read_only; /**< Magic number 0xCAB00D1E*/
 } neurax_reg_t;
 
+/* REG_CONFIG (word 2): runtime accelerator tile geometry. */
+#define NEURAX_FRAME_CONFIG(height, width) \
+    ((((uint32_t)(height) & 0xFFFFu) << 16) | ((uint32_t)(width) & 0xFFFFu))
+
 /* DATA_SC reset handshake: write REQ; FPGA clears REQ and sets ACK when idle. */
 #define NEURAX_DATA_SC_WR_RESET_REQ (1u << 2)
 #define NEURAX_DATA_SC_WR_RESET_ACK (1u << 3)

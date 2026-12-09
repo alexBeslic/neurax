@@ -2,9 +2,6 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
-library altera;
-use altera.altera_syn_attributes.all;
-
 use work.neurax_register_pkg.all;
 use work.accel_types.all;
 
@@ -12,7 +9,9 @@ entity neurax_register_block is
     generic (
         g_WIDTH      : natural := 32;
         g_ADDR_WIDTH : natural := 4;
-        g_DATA_ADDR_WIDTH : natural := 16
+        g_DATA_ADDR_WIDTH : natural := 16;
+        g_FRAME_HEIGHT : natural := 100;
+        g_FRAME_WIDTH  : natural := 100
     );
 
     port (
@@ -36,6 +35,8 @@ entity neurax_register_block is
         neurax_operation_select_o : out std_logic_vector(1 downto 0);
         neurax_start_operation_o  : out std_logic;
         neurax_configuration_valid_o : out std_logic;
+        neurax_frame_height_o        : out integer range 1 to MAX_HEIGHT;
+        neurax_frame_width_o         : out integer range 1 to MAX_WIDTH;
         -- Convolution parameters
         neurax_conv_kernel_size_o     : out integer range 1 to MAX_KERNEL_SIZE;
         neurax_conv_stride_o          : out integer range 1 to 4;
@@ -85,8 +86,8 @@ end neurax_register_block;
 
 architecture arch of neurax_register_block is
     subtype t_word is std_logic_vector((g_WIDTH - 1) downto 0);
-    type memory_t is array((2 ** g_ADDR_WIDTH - 1) downto 0) of t_word; -- 2^g_ADDR_WIDTH memory locations, each word is g_WIDTH wide in total 2^g_ADDR_WIDTH * g_WIDTH bits
-    signal ram : memory_t := (to_integer(c_REG_READ_ONLY) => c_MAGIC_NUMBER, others => (others => '0'));
+    type memory_t is array(natural range <>) of t_word;
+    signal ram : memory_t(0 to 2 ** g_ADDR_WIDTH - 1) := (others => (others => '0'));
     signal read_data_valid : std_logic;
 
     --- Helper functions ---
@@ -178,9 +179,15 @@ architecture arch of neurax_register_block is
 begin
     --- Write process
     process(clk_i, rst_i)
+        variable reset_ram : memory_t(0 to 2 ** g_ADDR_WIDTH - 1);
     begin
         if rst_i = '1' then
-            ram <= (to_integer(c_REG_READ_ONLY) => c_MAGIC_NUMBER, others => (others => '0'));
+            reset_ram := (others => (others => '0'));
+            reset_ram(to_integer(c_REG_READ_ONLY)) := c_MAGIC_NUMBER;
+            reset_ram(to_integer(c_REG_CONFIG)) :=
+                std_logic_vector(to_unsigned(g_FRAME_HEIGHT, 16)) &
+                std_logic_vector(to_unsigned(g_FRAME_WIDTH, 16));
+            ram <= reset_ram;
         elsif rising_edge(clk_i) then
             -- Update register values
             ram(to_integer(c_REG_STATUS))(c_STATUS_DONE) <= neurax_operation_done_i;
@@ -271,6 +278,10 @@ begin
         ram(to_integer(c_REG_POOL_CONFIG)),
         ram(to_integer(c_REG_ACTIVATION_CONFIG)),
         ram(to_integer(c_REG_BATCH_SIZE))) else '0';
+    neurax_frame_height_o <= limit_range(
+        ram(to_integer(c_REG_CONFIG))(31 downto 16), 1, MAX_HEIGHT);
+    neurax_frame_width_o <= limit_range(
+        ram(to_integer(c_REG_CONFIG))(15 downto 0), 1, MAX_WIDTH);
     neurax_weight_valid_o <= ram(to_integer(c_REG_CMD))(c_CMD_WEIGHT_VALID);
     neurax_bias_valid_o <= ram(to_integer(c_REG_CMD))(c_CMD_BIAS_VALID);
 

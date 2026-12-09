@@ -7,6 +7,8 @@
 #define FPGA_RAM_WORDS 65536u
 #define FPGA_RAM_BYTES (FPGA_RAM_WORDS * sizeof(uint32_t))
 #define FPGA_RAM_MAX_WORD_ADDR (FPGA_RAM_WORDS - 1u)
+/* Activation keeps its input and output resident at the same time. */
+#define FPGA_ACTIVATION_MAX_CHUNK_WORDS (FPGA_RAM_WORDS / 2u)
 
 struct neurax_ram_layout {
     uint32_t input_base;
