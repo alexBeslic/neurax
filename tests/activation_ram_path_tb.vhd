@@ -40,14 +40,19 @@ architecture sim of activation_ram_path_tb is
     signal input_data : data_array_t(0 to 0) := (others => (others => '0'));
     signal input_addr : std_logic_vector(15 downto 0);
     signal input_read_en : std_logic;
+    signal input_read_ready : std_logic;
     signal output_valid : std_logic;
     signal output_data : data_array_t(0 to 0);
     signal output_addr : std_logic_vector(15 downto 0);
     signal output_write_en : std_logic;
     signal read_pending : std_logic := '0';
+    signal read_pending_d : std_logic := '0';
+    signal ram_address_reg : std_logic_vector(15 downto 0) := (others => '0');
     signal ram : ram_t := init_ram;
     signal ram_q : std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
 begin
+    input_read_ready <= '0' when output_write_en = '1' else '1';
+
     clock_gen : process
     begin
         while not finished loop
@@ -78,6 +83,7 @@ begin
             input_data => input_data,
             input_addr => input_addr,
             input_read_en => input_read_en,
+            input_read_ready => input_read_ready,
             output_valid => output_valid,
             output_data => output_data,
             output_addr => output_addr,
@@ -88,25 +94,46 @@ begin
     ram_port : process(clk, rst)
         variable read_address : integer;
         variable write_address : integer;
+        variable expected_value : signed(DATA_WIDTH-1 downto 0);
     begin
         if rst = '1' then
             read_pending <= '0';
+            read_pending_d <= '0';
             input_valid <= '0';
             input_data(0) <= (others => '0');
+            ram_address_reg <= (others => '0');
             ram_q <= (others => '0');
         elsif rising_edge(clk) then
-            read_address := to_integer(unsigned(input_addr));
+            -- Port B has one address per cycle; writes block activation reads.
+            read_address := to_integer(unsigned(ram_address_reg));
             ram_q <= ram(read_address);
 
-            input_valid <= read_pending;
+            input_valid <= read_pending_d;
+            read_pending_d <= read_pending;
             read_pending <= input_read_en;
-            if read_pending = '1' then
+            if read_pending_d = '1' then
                 input_data(0) <= ram_q;
             end if;
 
             if output_write_en = '1' then
                 write_address := OUTPUT_BASE + to_integer(unsigned(output_addr));
+                assert to_integer(unsigned(output_addr)) < TENSOR_SIZE
+                    report "activation output address outside the tensor"
+                    severity failure;
+                if signed(ram(to_integer(unsigned(output_addr)))) > 0 then
+                    expected_value := signed(ram(to_integer(unsigned(output_addr))));
+                else
+                    expected_value := (others => '0');
+                end if;
+                assert signed(output_data(0)) = expected_value
+                    report "activation data/address misalignment at output index " &
+                           integer'image(to_integer(unsigned(output_addr)))
+                    severity failure;
+                ram_address_reg <= std_logic_vector(to_unsigned(write_address, 16));
                 ram(write_address) <= output_data(0);
+            elsif input_read_en = '1' then
+                -- Address and output are both registered: response is two clocks later.
+                ram_address_reg <= input_addr;
             end if;
         end if;
     end process;

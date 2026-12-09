@@ -19,6 +19,7 @@
 #define MSGDMA_UIO_H
 
 #include <stdint.h>
+#include "neurax_ram_layout.h"
 
 /* ---------------------------------------------------------------------------
  * LW-H2F bridge layout (byte offsets from base 0xFF200000)
@@ -103,12 +104,13 @@ struct msgdma_reg {
 /* Must not exceed MAX_BYTE configured for the Neurax mSGDMA instances in Qsys. */
 #define MSGDMA_MAX_TRANSFER_BYTES 4096u
 
-/* neurax_data_interface output RAM size: g_RAM_SIZE = 23000 × 32-bit words */
-#define FPGA_OUTPUT_SIZE    (23000u * sizeof(uint32_t))
+/* Backward-compatible name used by the legacy test; this is physical RAM. */
+#define FPGA_OUTPUT_SIZE    FPGA_RAM_BYTES
 
 /* Timeouts (microseconds) */
 #define SOF_TIMEOUT_US      200000u  /* 200 ms: SOF should complete quickly  */
 #define DMA_TIMEOUT_US      50000000u /* 5 s:    full transfer timeout        */
+#define MSGDMA_RESET_POLL_LIMIT 1000000u
 
 /* ---------------------------------------------------------------------------
  * Inline register helpers
@@ -120,13 +122,18 @@ static inline uint32_t msgdma_rd(volatile struct msgdma_reg *r, uint32_t mask)
     return r->csr_status & mask;
 }
 
-static inline void msgdma_reset(volatile struct msgdma_reg *r)
+static inline int msgdma_reset(volatile struct msgdma_reg *r)
 {
+    uint32_t poll_count = 0;
     r->csr_status = CSR_ST_CLEAR_ALL;
     r->csr_ctrl = CSR_CT_RESET_DISP;
 
     while (r->csr_status & CSR_ST_RESETTING)
     {
+        if (++poll_count >= MSGDMA_RESET_POLL_LIMIT) {
+            r->csr_ctrl = 0;
+            return -1;
+        }
         #if defined(__arm__) || defined(__aarch64__)
             __asm__ volatile("yield" ::: "memory");
         #endif
@@ -135,6 +142,7 @@ static inline void msgdma_reset(volatile struct msgdma_reg *r)
     r->csr_ctrl = 0;
 
     r->csr_status = CSR_ST_CLEAR_ALL;
+    return 0;
 }
 
 /*
