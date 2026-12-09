@@ -103,14 +103,19 @@ def main() -> int:
                         help="image channels when --model is omitted (default: 3)")
     parser.add_argument("--layout", choices=("auto", "nchw", "nhwc"), default="auto",
                         help="tensor layout; inferred from --model when possible")
+    parser.add_argument("--profile", choices=("auto", "imagenet-rgb", "bvlc-alexnet"),
+                        default="auto",
+                        help="preprocessing profile; auto recognizes bvlcalexnet models")
+    parser.add_argument("--channel-order", choices=("auto", "rgb", "bgr"), default="auto",
+                        help="output channel order; auto uses the selected profile")
     parser.add_argument("--resize-shorter", type=int, default=256,
                         help="resize shorter image edge before center crop; use 0 for direct resize")
-    parser.add_argument("--scale", type=float, default=1.0 / 255.0,
-                        help="multiply pixels by this value before normalization (default: 1/255)")
+    parser.add_argument("--scale", type=float,
+                        help="multiply pixels by this value before normalization (profile default if omitted)")
     parser.add_argument("--mean", type=lambda text: parse_values(text, "mean"),
-                        help="comma-separated channel means; default is ImageNet RGB or 0 for grayscale")
+                        help="comma-separated channel means (profile default if omitted)")
     parser.add_argument("--std", type=lambda text: parse_values(text, "std"),
-                        help="comma-separated channel stddevs; default is ImageNet RGB or 1 for grayscale")
+                        help="comma-separated channel stddevs (profile default if omitted)")
     args = parser.parse_args()
 
     try:
@@ -123,13 +128,40 @@ def main() -> int:
             channels, height, width = args.channels, args.height, args.width
         if height <= 0 or width <= 0:
             raise ValueError("input height and width must be positive")
-        if not math.isfinite(args.scale):
+        if args.scale is not None and not math.isfinite(args.scale):
             raise ValueError("scale must be finite")
 
-        default_mean = [0.485, 0.456, 0.406] if channels == 3 else [0.0]
-        default_std = [0.229, 0.224, 0.225] if channels == 3 else [1.0]
-        mean = args.mean or default_mean
-        std = args.std or default_std
+        profile = args.profile
+        if profile == "auto":
+            model_name = args.model.name.lower() if args.model else ""
+            profile = "bvlc-alexnet" if "bvlcalexnet" in model_name else "imagenet-rgb"
+        if profile == "bvlc-alexnet":
+            if channels != 3:
+                raise ValueError("the bvlc-alexnet profile requires a 3-channel image")
+            profile_scale = 1.0
+            profile_mean = [104.0, 117.0, 123.0]
+            profile_std = [1.0, 1.0, 1.0]
+            profile_order = "bgr"
+        else:
+            profile_scale = 1.0 / 255.0
+            profile_mean = [0.485, 0.456, 0.406] if channels == 3 else [0.0]
+            profile_std = [0.229, 0.224, 0.225] if channels == 3 else [1.0]
+            profile_order = "rgb"
+
+        channel_order = profile_order if args.channel_order == "auto" else args.channel_order
+        if args.mean is None:
+            mean = profile_mean
+            if channels == 3 and channel_order != profile_order:
+                mean = list(reversed(mean))
+        else:
+            mean = args.mean
+        if args.std is None:
+            std = profile_std
+            if channels == 3 and channel_order != profile_order:
+                std = list(reversed(std))
+        else:
+            std = args.std
+        scale = profile_scale if args.scale is None else args.scale
         if len(mean) not in (1, channels) or len(std) not in (1, channels):
             raise ValueError("mean/std must have one value or one value per channel")
         if any(value <= 0 for value in std):
@@ -150,7 +182,9 @@ def main() -> int:
         pixels = np.asarray(image, dtype=np.float32)
         if channels == 1:
             pixels = pixels[:, :, np.newaxis]
-        pixels = pixels * np.float32(args.scale)
+        elif channel_order == "bgr":
+            pixels = pixels[:, :, ::-1]
+        pixels = pixels * np.float32(scale)
         pixels = (pixels - np.asarray(mean, dtype=np.float32).reshape(1, 1, channels)) \
                  / np.asarray(std, dtype=np.float32).reshape(1, 1, channels)
         if layout == "nchw":
@@ -162,7 +196,8 @@ def main() -> int:
             raise ValueError("preprocessed image contains non-finite values")
         pixels.tofile(args.output)
         print(f"Wrote {args.output}: shape={tuple(pixels.shape)}, "
-              f"values={pixels.size}, bytes={pixels.nbytes}, layout={layout}")
+              f"values={pixels.size}, bytes={pixels.nbytes}, layout={layout}, "
+              f"profile={profile}, channel_order={channel_order}")
         return 0
     except Exception as exc:
         print(f"image conversion failed: {exc}", file=sys.stderr)
