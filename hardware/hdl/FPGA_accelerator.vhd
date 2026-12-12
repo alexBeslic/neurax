@@ -144,10 +144,12 @@ architecture behavioral of FPGA_accelerator is
             input_read_en  : out std_logic;
             weight_valid   : in  std_logic;
             weight_data    : in  std_logic_vector(DATA_WIDTH-1 downto 0);
+            weight_data_lane1 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
             weight_addr    : out std_logic_vector(15 downto 0);
             weight_read_en : out std_logic;
             bias_valid     : in  std_logic;
             bias_data      : in  std_logic_vector(DATA_WIDTH-1 downto 0);
+            bias_data_lane1 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
             bias_addr      : out std_logic_vector(7 downto 0);
             bias_read_en   : out std_logic;
             output_valid   : out std_logic;
@@ -227,8 +229,10 @@ architecture behavioral of FPGA_accelerator is
     signal conv_input_data    : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_weight_valid  : std_logic;
     signal conv_weight_data   : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal conv_weight_data_lane1 : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_bias_valid    : std_logic;
     signal conv_bias_data     : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal conv_bias_data_lane1 : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_output_valid  : std_logic;
     signal conv_output_data   : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_input_addr    : std_logic_vector(15 downto 0);
@@ -263,7 +267,7 @@ architecture behavioral of FPGA_accelerator is
     signal act_output_write_en: std_logic;
 
     -- Top-level state machine
-    type top_state_t is (IDLE, CONV_OP, POOL_OP, ACT_OP, DONE_ST, ERROR_ST);
+    type top_state_t is (IDLE, CONV_LOAD, CONV_OP, POOL_OP, ACT_OP, DONE_ST, ERROR_ST);
     signal current_state, next_state : top_state_t;
 
     signal selected_operation : std_logic_vector(1 downto 0);
@@ -272,8 +276,8 @@ architecture behavioral of FPGA_accelerator is
     signal done_latch : std_logic;
     signal error_latch : std_logic;
     signal operation_layout_valid : std_logic;
-    signal conv_weight_base, conv_bias_base, conv_output_base : integer;
-    signal tensor_output_base, pool_output_base : integer;
+    signal conv_weight_base, conv_bias_base, conv_output_base : integer := 0;
+    signal tensor_output_base, pool_output_base : integer := 0;
 
     function output_dim(input_dim, kernel_size, padding, stride : integer)
         return integer is
@@ -334,19 +338,39 @@ architecture behavioral of FPGA_accelerator is
     -- Conv needs input + weight + (optionally) bias per MAC iteration.
     -- Each value has a read phase and a capture phase on the shared RAM port.
     type conv_read_phase_t is (
-        PHASE_INPUT, PHASE_INPUT_CAPTURE, PHASE_INPUT_SETTLE, PHASE_INPUT_SAMPLE,
-        PHASE_WEIGHT, PHASE_WEIGHT_CAPTURE, PHASE_WEIGHT_SETTLE, PHASE_WEIGHT_SAMPLE,
-        PHASE_BIAS, PHASE_BIAS_CAPTURE, PHASE_BIAS_SETTLE, PHASE_BIAS_SAMPLE,
-        PHASE_READY, PHASE_DONE
+        PHASE_INPUT, PHASE_INPUT_CAPTURE, PHASE_READY, PHASE_DONE
     );
     signal conv_read_phase  : conv_read_phase_t;
     signal conv_data_ready  : std_logic;
     signal conv_need_bias   : std_logic;
 
-    -- Registered RAM read data per conv channel
-    signal conv_input_data_reg  : std_logic_vector(DATA_WIDTH-1 downto 0);
-    signal conv_weight_data_reg : std_logic_vector(DATA_WIDTH-1 downto 0);
-    signal conv_bias_data_reg   : std_logic_vector(DATA_WIDTH-1 downto 0);
+    -- Input RAM data is sampled in PHASE_READY; both weights come from local banks.
+
+    constant MAX_WEIGHT_CACHE_WORDS : integer :=
+        MAX_KERNEL_SIZE * MAX_KERNEL_SIZE * MAX_CHANNELS * ((MAX_CHANNELS + 1) / 2);
+    type weight_cache_t is array (0 to MAX_WEIGHT_CACHE_WORDS-1) of
+        std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal weight_cache_lane0, weight_cache_lane1 : weight_cache_t;
+    signal weight_cache_q0, weight_cache_q1 : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal bias_cache_lane0, bias_cache_lane1 :
+        data_array_t(0 to (MAX_CHANNELS + 1) / 2 - 1);
+    signal weight_load_done : std_logic;
+    signal weight_load_pending0, weight_load_pending1 : std_logic;
+    signal weight_load_write_bias0, weight_load_write_bias1 : std_logic;
+    signal weight_load_write_lane0, weight_load_write_lane1 : std_logic;
+    signal weight_load_write_addr0, weight_load_write_addr1 :
+        integer range 0 to MAX_WEIGHT_CACHE_WORDS-1;
+    signal weight_load_tap :
+        integer range 0 to MAX_KERNEL_SIZE * MAX_KERNEL_SIZE * MAX_CHANNELS;
+    signal weight_load_linear : integer range 0 to MAX_WEIGHT_CACHE_WORDS * 2;
+    signal weight_load_channel : integer range 0 to MAX_CHANNELS-1;
+    signal weight_load_cache_addr : integer range 0 to MAX_WEIGHT_CACHE_WORDS;
+    signal bias_load_channel : integer range 0 to MAX_CHANNELS;
+    signal weight_load_request, weight_load_is_bias : std_logic;
+    signal weight_load_source_addr : integer range 0 to RAM_WORDS-1;
+    signal weight_load_target_addr : integer range 0 to MAX_WEIGHT_CACHE_WORDS-1;
+    signal weight_load_target_lane : std_logic;
+    signal conv_weight_tap_count : integer range 1 to MAX_KERNEL_SIZE * MAX_KERNEL_SIZE * MAX_CHANNELS;
 
     -- Pooling and activation RAM read pipelines (both two clocks on Port B).
     signal pool_read_pending : std_logic;
@@ -383,6 +407,7 @@ begin
     conv_bias_base <= conv_weight_base +
         conv_kernel_size * conv_kernel_size * conv_input_channels * conv_output_channels;
     conv_output_base <= conv_bias_base + conv_output_channels;
+    conv_weight_tap_count <= conv_kernel_size * conv_kernel_size * conv_input_channels;
     pool_output_base <= frame_height * frame_width * pool_channels * batch_size;
     tensor_output_base <= tensor_size;
 
@@ -410,10 +435,12 @@ begin
             input_read_en  => conv_input_read_en,
             weight_valid   => conv_weight_valid,
             weight_data    => conv_weight_data,
+            weight_data_lane1 => conv_weight_data_lane1,
             weight_addr    => conv_weight_addr,
             weight_read_en => conv_weight_read_en,
             bias_valid     => conv_bias_valid,
             bias_data      => conv_bias_data,
+            bias_data_lane1 => conv_bias_data_lane1,
             bias_addr      => conv_bias_addr,
             bias_read_en   => conv_bias_read_en,
             output_valid   => conv_output_valid,
@@ -509,7 +536,7 @@ begin
 
     process(current_state, enable, start_operation, operation_select,
             configuration_valid, operation_layout_valid,
-            conv_done, pool_done, act_done)
+            weight_load_done, conv_done, pool_done, act_done)
     begin
         next_state <= current_state;
         case current_state is
@@ -519,13 +546,15 @@ begin
                         next_state <= ERROR_ST;
                     else
                         case operation_select is
-                            when "00"   => next_state <= CONV_OP;
+                            when "00"   => next_state <= CONV_LOAD;
                             when "01"   => next_state <= POOL_OP;
                             when "10"   => next_state <= ACT_OP;
                             when others => next_state <= ERROR_ST;
                         end case;
                     end if;
                 end if;
+            when CONV_LOAD =>
+                if weight_load_done = '1' then next_state <= CONV_OP; end if;
             when CONV_OP =>
                 if conv_done = '1' then next_state <= DONE_ST; end if;
             when POOL_OP =>
@@ -542,7 +571,7 @@ begin
     end process;
 
     -- Start pulses: fire once on state entry
-    conv_start <= '1' when current_state = IDLE and next_state = CONV_OP else '0';
+    conv_start <= '1' when current_state = CONV_LOAD and next_state = CONV_OP else '0';
     pool_start <= '1' when current_state = IDLE and next_state = POOL_OP else '0';
     act_start  <= '1' when current_state = IDLE and next_state = ACT_OP  else '0';
 
@@ -563,9 +592,6 @@ begin
     begin
         if rst = '1' then
             conv_read_phase       <= PHASE_DONE;
-            conv_input_data_reg   <= (others => '0');
-            conv_weight_data_reg  <= (others => '0');
-            conv_bias_data_reg    <= (others => '0');
         elsif rising_edge(clk) then
             if current_state /= CONV_OP or conv_input_read_en = '0' then
                 conv_read_phase <= PHASE_DONE;
@@ -576,48 +602,135 @@ begin
                     when PHASE_INPUT =>
                         conv_read_phase <= PHASE_INPUT_CAPTURE;
                     when PHASE_INPUT_CAPTURE =>
-                        conv_read_phase <= PHASE_INPUT_SETTLE;
-                    when PHASE_INPUT_SETTLE =>
-                        conv_read_phase <= PHASE_INPUT_SAMPLE;
-                    when PHASE_INPUT_SAMPLE =>
-                        conv_input_data_reg <= ram_q_i;
-                        conv_read_phase <= PHASE_WEIGHT;
-                    when PHASE_WEIGHT =>
-                        conv_read_phase <= PHASE_WEIGHT_CAPTURE;
-                    when PHASE_WEIGHT_CAPTURE =>
-                        conv_read_phase <= PHASE_WEIGHT_SETTLE;
-                    when PHASE_WEIGHT_SETTLE =>
-                        conv_read_phase <= PHASE_WEIGHT_SAMPLE;
-                    when PHASE_WEIGHT_SAMPLE =>
-                        conv_weight_data_reg <= ram_q_i;
-                        if conv_need_bias = '1' then
-                            conv_read_phase <= PHASE_BIAS;
-                        else
-                            conv_read_phase <= PHASE_READY;
-                        end if;
-                    when PHASE_BIAS =>
-                        conv_read_phase <= PHASE_BIAS_CAPTURE;
-                    when PHASE_BIAS_CAPTURE =>
-                        conv_read_phase <= PHASE_BIAS_SETTLE;
-                    when PHASE_BIAS_SETTLE =>
-                        conv_read_phase <= PHASE_BIAS_SAMPLE;
-                    when PHASE_BIAS_SAMPLE =>
-                        conv_bias_data_reg <= ram_q_i;
                         conv_read_phase <= PHASE_READY;
                     when PHASE_READY =>
-                        conv_read_phase <= PHASE_DONE;
+                        -- The RAM's registered address/output pipeline is now
+                        -- full. Consume this word and issue the next address on
+                        -- the following cycle instead of idling between reads.
+                        conv_read_phase <= PHASE_INPUT;
                 end case;
             end if;
         end if;
     end process;
 
-    -- Feed registered data to convolution block
-    conv_input_data  <= conv_input_data_reg;
-    conv_weight_data <= conv_weight_data_reg;
-    conv_bias_data   <= conv_bias_data_reg;
+    -- The Port-B RAM output is valid in PHASE_READY and is sampled by the
+    -- convolution block on that phase's active edge.
+    conv_input_data  <= ram_q_i;
+    conv_weight_data <= weight_cache_q0;
+    conv_weight_data_lane1 <= weight_cache_q1;
+    conv_bias_data <= bias_cache_lane0(to_integer(unsigned(conv_bias_addr)));
+    conv_bias_data_lane1 <= bias_cache_lane1(to_integer(unsigned(conv_bias_addr)));
     conv_input_valid  <= conv_data_ready;
     conv_weight_valid <= conv_data_ready;
     conv_bias_valid   <= conv_data_ready and conv_need_bias;
+
+    weight_load_request <= '1' when current_state = CONV_LOAD and
+        (weight_load_tap < conv_weight_tap_count or
+         bias_load_channel < conv_output_channels) else '0';
+    weight_load_is_bias <= '1' when weight_load_tap >= conv_weight_tap_count else '0';
+    weight_load_source_addr <= conv_weight_base + weight_load_linear
+        when weight_load_is_bias = '0' else conv_bias_base + bias_load_channel;
+    weight_load_target_addr <= weight_load_cache_addr
+        when weight_load_is_bias = '0' else bias_load_channel / 2;
+    weight_load_target_lane <= '1' when
+        ((weight_load_channel mod 2 = 1) and weight_load_is_bias = '0') or
+        ((bias_load_channel mod 2 = 1) and weight_load_is_bias = '1') else '0';
+
+    -- Synchronous read from both local weight banks. The input RAM and these
+    -- two banks are read together during the input-fetch phases.
+    process(clk)
+    begin
+        if rising_edge(clk) then
+            if current_state = CONV_OP and conv_weight_read_en = '1' then
+                weight_cache_q0 <= weight_cache_lane0(
+                    to_integer(unsigned(conv_weight_addr)));
+                weight_cache_q1 <= weight_cache_lane1(
+                    to_integer(unsigned(conv_weight_addr)));
+            end if;
+        end if;
+    end process;
+
+    -- Stream weights from the uploaded tile into even/odd output-channel
+    -- banks. The main Port-B read pipeline is two clocks, so destination
+    -- metadata is delayed alongside each request before committing the word.
+    process(clk, rst)
+    begin
+        if rst = '1' then
+            weight_load_done <= '0';
+            weight_load_pending0 <= '0';
+            weight_load_pending1 <= '0';
+            weight_load_write_bias0 <= '0';
+            weight_load_write_bias1 <= '0';
+            weight_load_write_lane0 <= '0';
+            weight_load_write_lane1 <= '0';
+            weight_load_write_addr0 <= 0;
+            weight_load_write_addr1 <= 0;
+            weight_load_tap <= 0;
+            weight_load_linear <= 0;
+            weight_load_channel <= 0;
+            weight_load_cache_addr <= 0;
+            bias_load_channel <= 0;
+        elsif rising_edge(clk) then
+            if current_state /= CONV_LOAD then
+                weight_load_done <= '0';
+                weight_load_pending0 <= '0';
+                weight_load_pending1 <= '0';
+                weight_load_tap <= 0;
+                weight_load_linear <= 0;
+                weight_load_channel <= 0;
+                weight_load_cache_addr <= 0;
+                bias_load_channel <= 0;
+            else
+                weight_load_pending1 <= weight_load_pending0;
+                weight_load_write_bias1 <= weight_load_write_bias0;
+                weight_load_write_lane1 <= weight_load_write_lane0;
+                weight_load_write_addr1 <= weight_load_write_addr0;
+                weight_load_pending0 <= weight_load_request;
+
+                if weight_load_request = '1' then
+                    weight_load_write_bias0 <= weight_load_is_bias;
+                    weight_load_write_lane0 <= weight_load_target_lane;
+                    weight_load_write_addr0 <= weight_load_target_addr;
+
+                    if weight_load_is_bias = '0' then
+                        weight_load_linear <= weight_load_linear + 1;
+                        if weight_load_channel + 1 >= conv_output_channels then
+                            weight_load_channel <= 0;
+                            weight_load_tap <= weight_load_tap + 1;
+                        else
+                            weight_load_channel <= weight_load_channel + 1;
+                        end if;
+                        if weight_load_channel mod 2 = 1 or
+                           weight_load_channel + 1 >= conv_output_channels then
+                            weight_load_cache_addr <= weight_load_cache_addr + 1;
+                        end if;
+                    else
+                        bias_load_channel <= bias_load_channel + 1;
+                    end if;
+                end if;
+
+                if weight_load_pending1 = '1' then
+                    if weight_load_write_bias1 = '1' then
+                        if weight_load_write_lane1 = '0' then
+                            bias_cache_lane0(weight_load_write_addr1) <= ram_q_i;
+                        else
+                            bias_cache_lane1(weight_load_write_addr1) <= ram_q_i;
+                        end if;
+                    elsif weight_load_write_lane1 = '0' then
+                        weight_cache_lane0(weight_load_write_addr1) <= ram_q_i;
+                    else
+                        weight_cache_lane1(weight_load_write_addr1) <= ram_q_i;
+                    end if;
+                end if;
+
+                if weight_load_tap >= conv_weight_tap_count and
+                   bias_load_channel >= conv_output_channels and
+                   weight_load_pending0 = '0' and weight_load_pending1 = '0' then
+                    weight_load_done <= '1';
+                end if;
+            end if;
+        end if;
+    end process;
 
     -- =========================================================================
     -- Pooling RAM data pipeline (1 cycle read latency)
@@ -683,7 +796,7 @@ begin
     -- RAM Address/Data Mux: drive port B read and write
     -- =========================================================================
     process(current_state,
-            conv_read_phase, conv_input_addr, conv_weight_addr, conv_bias_addr,
+            conv_read_phase, conv_input_addr, weight_load_source_addr,
             conv_input_read_en,
             conv_output_write_en, conv_output_addr, conv_output_data,
             pool_input_addr, pool_input_read_en,
@@ -700,22 +813,16 @@ begin
         ram_wren_o      <= '0';
 
         case current_state is
+            when CONV_LOAD =>
+                ram_rdaddress_o <= std_logic_vector(
+                    to_unsigned(weight_load_source_addr, 16));
             -- =============================================================
             when CONV_OP =>
                 -- Read address mux based on sequencer phase
                 case conv_read_phase is
-                    when PHASE_INPUT | PHASE_INPUT_CAPTURE |
-                         PHASE_INPUT_SETTLE | PHASE_INPUT_SAMPLE =>
+                    when PHASE_INPUT | PHASE_INPUT_CAPTURE =>
                         ram_rdaddress_o <= std_logic_vector(
                             unsigned(conv_input_addr));
-                    when PHASE_WEIGHT | PHASE_WEIGHT_CAPTURE |
-                         PHASE_WEIGHT_SETTLE | PHASE_WEIGHT_SAMPLE =>
-                        ram_rdaddress_o <= std_logic_vector(
-                            unsigned(conv_weight_addr) + to_unsigned(conv_weight_base, 16));
-                    when PHASE_BIAS | PHASE_BIAS_CAPTURE |
-                         PHASE_BIAS_SETTLE | PHASE_BIAS_SAMPLE =>
-                        ram_rdaddress_o <= std_logic_vector(
-                            resize(unsigned(conv_bias_addr), 16) + to_unsigned(conv_bias_base, 16));
                     when others =>
                         null;
                 end case;

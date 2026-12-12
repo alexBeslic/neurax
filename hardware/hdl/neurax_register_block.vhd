@@ -89,6 +89,8 @@ architecture arch of neurax_register_block is
     type memory_t is array(natural range <>) of t_word;
     signal ram : memory_t(0 to 2 ** g_ADDR_WIDTH - 1) := (others => (others => '0'));
     signal read_data_valid : std_logic;
+    signal debug_cycle_counter : unsigned(31 downto 0) := (others => '0');
+    signal debug_operation_busy_d : std_logic := '0';
 
     --- Helper functions ---
     -- Convert integer to pooling_type_t
@@ -188,7 +190,11 @@ begin
                 std_logic_vector(to_unsigned(g_FRAME_HEIGHT, 16)) &
                 std_logic_vector(to_unsigned(g_FRAME_WIDTH, 16));
             ram <= reset_ram;
+            debug_cycle_counter <= (others => '0');
+            debug_operation_busy_d <= '0';
         elsif rising_edge(clk_i) then
+            debug_operation_busy_d <= neurax_operation_busy_i;
+
             -- Update register values
             ram(to_integer(c_REG_STATUS))(c_STATUS_DONE) <= neurax_operation_done_i;
             ram(to_integer(c_REG_STATUS))(c_STATUS_BUSY) <= neurax_operation_busy_i;
@@ -203,6 +209,22 @@ begin
             ram(to_integer(c_REG_DATA_SC))(c_DATA_SC_BUSY) <= neurax_data_busy_i;
             ram(to_integer(c_REG_DATA_SC))(c_DATA_SC_READ_ERROR) <= neurax_data_error_i;
 
+            -- Count accelerator-active clock cycles and expose the last
+            -- operation's count through the read-only DEBUG_CYCLES register.
+            if neurax_operation_busy_i = '1' then
+                if debug_operation_busy_d = '0' then
+                    debug_cycle_counter <= to_unsigned(1, debug_cycle_counter'length);
+                    ram(to_integer(c_REG_DEBUG_CYCLES)) <= x"00000001";
+                else
+                    debug_cycle_counter <= debug_cycle_counter + 1;
+                    ram(to_integer(c_REG_DEBUG_CYCLES)) <=
+                        std_logic_vector(debug_cycle_counter + 1);
+                end if;
+            elsif debug_operation_busy_d = '1' then
+                ram(to_integer(c_REG_DEBUG_CYCLES)) <=
+                    std_logic_vector(debug_cycle_counter);
+            end if;
+
             -- Self-clear the START bit once the data FSM has accepted the command.
             -- This makes CONTROL.START behave like a one-cycle pulse instead of a
             -- software-latched level that can retrigger the read FSM indefinitely.
@@ -213,7 +235,8 @@ begin
             if avs_chipselect_i = '1' and avs_write_i = '1' then
                 if unsigned(avs_address_i) < 2**g_ADDR_WIDTH and 
                    unsigned(avs_address_i) /= c_REG_READ_ONLY and
-                   unsigned(avs_address_i) /= c_REG_STATUS then
+                         unsigned(avs_address_i) /= c_REG_STATUS and
+                         unsigned(avs_address_i) /= c_REG_DEBUG_CYCLES then
                     -- Valid address range
                     for i in 0 to (g_WIDTH/8 - 1) loop
                         if avs_byteenable_i(i) = '1' then

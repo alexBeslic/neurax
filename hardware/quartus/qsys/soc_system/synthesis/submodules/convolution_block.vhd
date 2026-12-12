@@ -35,12 +35,14 @@ entity convolution_block is
         -- Weight data interface
         weight_valid : in std_logic;
         weight_data : in std_logic_vector(DATA_WIDTH-1 downto 0);
+        weight_data_lane1 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
         weight_addr : out std_logic_vector(15 downto 0);
         weight_read_en : out std_logic;
         
         -- Bias data interface
         bias_valid : in std_logic;
         bias_data : in std_logic_vector(DATA_WIDTH-1 downto 0);
+        bias_data_lane1 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
         bias_addr : out std_logic_vector(7 downto 0);
         bias_read_en : out std_logic;
         
@@ -74,13 +76,13 @@ architecture behavioral of convolution_block is
     -- Accumulator za konvoluciju
     -- 32x32-bit products are 64 bits. Up to 11x11x16=1936 products may be
     -- accumulated, so 74 signed bits preserve the full supported sum.
-    signal conv_accumulator : signed(73 downto 0);
-    signal mult_result : signed(63 downto 0);
+    signal conv_accumulator0, conv_accumulator1 : signed(73 downto 0);
+    signal mult_result0, mult_result1 : signed(63 downto 0);
     
     -- Pipeline registri
     signal input_reg : std_logic_vector(DATA_WIDTH-1 downto 0);
-    signal weight_reg : std_logic_vector(DATA_WIDTH-1 downto 0);
-    signal bias_reg : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal bias_reg0, bias_reg1 : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal output_lane : std_logic;
 
     -- Track whether all output positions have been written
     signal last_output : std_logic;  -- '1' when current output is the very last one
@@ -131,7 +133,7 @@ begin
 
     -- Detect when current output position is the very last one
     last_output <= '1' when batch_cnt = batch_size - 1 and
-                            out_ch_cnt = config.output_channels - 1 and
+                            out_ch_cnt + 2 >= config.output_channels and
                             out_h_cnt = output_height - 1 and
                             out_w_cnt = output_width - 1
                        else '0';
@@ -148,8 +150,11 @@ begin
             in_ch_cnt <= 0;
             kh_cnt <= 0;
             kw_cnt <= 0;
-            conv_accumulator <= (others => '0');
-            mult_result <= (others => '0');
+            conv_accumulator0 <= (others => '0');
+            conv_accumulator1 <= (others => '0');
+            mult_result0 <= (others => '0');
+            mult_result1 <= (others => '0');
+            output_lane <= '0';
         elsif rising_edge(clk) then
             current_state <= next_state;
             
@@ -162,22 +167,33 @@ begin
                     in_ch_cnt <= 0;
                     kh_cnt <= 0;
                     kw_cnt <= 0;
-                    conv_accumulator <= (others => '0');
-                    mult_result <= (others => '0');
+                    conv_accumulator0 <= (others => '0');
+                    conv_accumulator1 <= (others => '0');
+                    mult_result0 <= (others => '0');
+                    mult_result1 <= (others => '0');
+                    output_lane <= '0';
                     
                 when CONV_COMPUTE =>
                     -- Multiply-accumulate operacija
                     if input_valid = '1' and weight_valid = '1' then
                         -- Compute multiply (registered for timing)
                         if input_in_bounds = '1' then
-                            mult_result <= signed(input_data) * signed(weight_data);
+                            mult_result0 <= signed(input_data) * signed(weight_data);
+                            if out_ch_cnt + 1 < config.output_channels then
+                                mult_result1 <= signed(input_data) * signed(weight_data_lane1);
+                            else
+                                -- The odd final output channel has no lane-1 partner.
+                                mult_result1 <= (others => '0');
+                            end if;
                         else
-                            mult_result <= (others => '0');
+                            mult_result0 <= (others => '0');
+                            mult_result1 <= (others => '0');
                         end if;
                         -- Accumulate: add previous mult result to accumulator
                         -- (1-cycle pipeline: we accumulate the result from the
                         --  previous cycle's multiply)
-                        conv_accumulator <= conv_accumulator + resize(mult_result, conv_accumulator'length);
+                        conv_accumulator0 <= conv_accumulator0 + resize(mult_result0, conv_accumulator0'length);
+                        conv_accumulator1 <= conv_accumulator1 + resize(mult_result1, conv_accumulator1'length);
                         
                         -- Advance kernel counters (kw -> kh -> in_ch)
                         if kw_cnt < config.kernel_size - 1 then
@@ -197,29 +213,35 @@ begin
                     end if;
                     
                 when WRITE_OUTPUT =>
-                    -- Reset kernel counters and accumulator for next output position.
-                    kw_cnt <= 0;
-                    kh_cnt <= 0;
-                    in_ch_cnt <= 0;
-                    conv_accumulator <= (others => '0');
-                    mult_result <= (others => '0');
-                    
-                    -- Advance output position counters (w -> h -> ch -> batch)
-                    if not (last_output = '1') then
-                        if out_w_cnt < output_width - 1 then
-                            out_w_cnt <= out_w_cnt + 1;
-                        elsif out_h_cnt < output_height - 1 then
-                            out_w_cnt <= 0;
-                            out_h_cnt <= out_h_cnt + 1;
-                        elsif out_ch_cnt < config.output_channels - 1 then
-                            out_w_cnt <= 0;
-                            out_h_cnt <= 0;
-                            out_ch_cnt <= out_ch_cnt + 1;
-                        elsif batch_cnt < batch_size - 1 then
-                            out_w_cnt <= 0;
-                            out_h_cnt <= 0;
-                            out_ch_cnt <= 0;
-                            batch_cnt <= batch_cnt + 1;
+                    if output_lane = '0' and out_ch_cnt + 1 < config.output_channels then
+                        output_lane <= '1';
+                    else
+                        -- Serialize output writes, then advance one channel pair.
+                        output_lane <= '0';
+                        kw_cnt <= 0;
+                        kh_cnt <= 0;
+                        in_ch_cnt <= 0;
+                        conv_accumulator0 <= (others => '0');
+                        conv_accumulator1 <= (others => '0');
+                        mult_result0 <= (others => '0');
+                        mult_result1 <= (others => '0');
+
+                        if not (last_output = '1') then
+                            if out_w_cnt < output_width - 1 then
+                                out_w_cnt <= out_w_cnt + 1;
+                            elsif out_h_cnt < output_height - 1 then
+                                out_w_cnt <= 0;
+                                out_h_cnt <= out_h_cnt + 1;
+                            elsif out_ch_cnt + 2 < config.output_channels then
+                                out_w_cnt <= 0;
+                                out_h_cnt <= 0;
+                                out_ch_cnt <= out_ch_cnt + 2;
+                            elsif batch_cnt < batch_size - 1 then
+                                out_w_cnt <= 0;
+                                out_h_cnt <= 0;
+                                out_ch_cnt <= 0;
+                                batch_cnt <= batch_cnt + 1;
+                            end if;
                         end if;
                     end if;
 
@@ -230,7 +252,8 @@ begin
     end process;
     
     -- Next state logic
-    process(current_state, start, kernel_done, last_output, input_valid, weight_valid)
+        process(current_state, start, kernel_done, last_output, input_valid,
+            weight_valid, output_lane, out_ch_cnt, config)
     begin
         next_state <= current_state;
         
@@ -248,7 +271,9 @@ begin
                 end if;
                 
             when WRITE_OUTPUT =>
-                if last_output = '1' then
+                if output_lane = '0' and out_ch_cnt + 1 < config.output_channels then
+                    next_state <= WRITE_OUTPUT;
+                elsif last_output = '1' then
                     -- All outputs written, we're done
                     next_state <= DONE_ST;
                 else
@@ -265,10 +290,10 @@ begin
     end process;
     
     -- Address generation
-        process(current_state, batch_cnt, out_ch_cnt, out_h_cnt, out_w_cnt,
+            process(current_state, batch_cnt, out_ch_cnt, out_h_cnt, out_w_cnt,
             in_ch_cnt, kh_cnt, kw_cnt, config, output_height, output_width,
-            frame_height, frame_width)
-        variable in_h_pos, in_w_pos : integer;
+                frame_height, frame_width, output_lane)
+            variable in_h_pos, in_w_pos, output_channel_offset : integer;
     begin
         -- Input address calculation
         in_h_pos := calculate_input_pos(out_h_cnt, config.stride, kh_cnt, config.padding);
@@ -285,16 +310,20 @@ begin
         
         -- Weight address calculation
         weight_addr <= std_logic_vector(to_unsigned(
-            ((kh_cnt * config.kernel_size + kw_cnt) * config.input_channels + in_ch_cnt) * 
-            config.output_channels + out_ch_cnt, 16));
+            ((kh_cnt * config.kernel_size + kw_cnt) * config.input_channels + in_ch_cnt) *
+            ((config.output_channels + 1) / 2) + out_ch_cnt / 2, 16));
         
         -- Bias address
-        bias_addr <= std_logic_vector(to_unsigned(out_ch_cnt, 8));
+        bias_addr <= std_logic_vector(to_unsigned(out_ch_cnt / 2, 8));
         
         -- Output address
+        output_channel_offset := 0;
+        if output_lane = '1' then
+            output_channel_offset := 1;
+        end if;
         output_addr <= std_logic_vector(to_unsigned(
             ((batch_cnt * output_height + out_h_cnt) * output_width + out_w_cnt) * 
-            config.output_channels + out_ch_cnt, 16));
+            config.output_channels + out_ch_cnt + output_channel_offset, 16));
     end process;
     
     -- Control signals
@@ -309,8 +338,11 @@ begin
     -- The accumulator contains the sum of all but the last multiply.
     -- We add the last mult_result and bias in the output.
     output_data <= saturate_q32(
-        shift_right(conv_accumulator + resize(mult_result, conv_accumulator'length), FRAC_WIDTH) +
-        resize(signed(bias_reg), conv_accumulator'length)
+        shift_right(conv_accumulator0 + resize(mult_result0, conv_accumulator0'length), FRAC_WIDTH) +
+        resize(signed(bias_reg0), conv_accumulator0'length)
+    ) when output_lane = '0' else saturate_q32(
+        shift_right(conv_accumulator1 + resize(mult_result1, conv_accumulator1'length), FRAC_WIDTH) +
+        resize(signed(bias_reg1), conv_accumulator1'length)
     );
     
     output_valid <= '1' when current_state = WRITE_OUTPUT else '0';
@@ -322,7 +354,8 @@ begin
     begin
         if rising_edge(clk) then
             if bias_valid = '1' then
-                bias_reg <= bias_data;
+                bias_reg0 <= bias_data;
+                bias_reg1 <= bias_data_lane1;
             end if;
         end if;
     end process;

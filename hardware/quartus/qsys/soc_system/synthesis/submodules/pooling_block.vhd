@@ -46,7 +46,10 @@ end pooling_block;
 architecture behavioral of pooling_block is
     
     -- State machine
-    type state_t is (IDLE, SETUP_DIMS, POOL_COMPUTE, WRITE_OUTPUT, DONE_ST);
+    type state_t is (
+        IDLE, SETUP_DIMS, POOL_COMPUTE, AVERAGE_PREP,
+        AVERAGE_DIVIDE, WRITE_OUTPUT, DONE_ST
+    );
     signal current_state, next_state : state_t;
     
     -- Calculated dimensions
@@ -71,6 +74,29 @@ architecture behavioral of pooling_block is
     
     type pool_acc_array_t is array (0 to PARALLEL_CHANNELS-1) of pool_accumulator_t;
     signal pool_accumulators : pool_acc_array_t;
+
+    -- Average pooling for non-power-of-two windows is performed iteratively.
+    -- Keeping the divider state in registers avoids a long combinational path
+    -- from the pooling accumulators to the shared RAM write port.
+    subtype pool_word_t is signed(DATA_WIDTH+5 downto 0);
+    subtype divide_word_t is unsigned(DATA_WIDTH+5 downto 0);
+    type signed_pool_word_array_t is array (0 to PARALLEL_CHANNELS-1)
+        of pool_word_t;
+    type divide_word_array_t is array (0 to PARALLEL_CHANNELS-1)
+        of divide_word_t;
+    type divide_remainder_array_t is array (0 to PARALLEL_CHANNELS-1)
+        of unsigned(6 downto 0);
+    signal average_total : signed_pool_word_array_t;
+    signal average_magnitude, average_quotient : divide_word_array_t;
+    signal average_remainder : divide_remainder_array_t;
+    signal average_negative : std_logic_vector(0 to PARALLEL_CHANNELS-1);
+    signal average_divisor : unsigned(6 downto 0);
+    signal average_bit_index : integer range 0 to DATA_WIDTH+5;
+
+    signal pool_result_data : data_array_1d(0 to PARALLEL_CHANNELS-1);
+    signal pool_result_addr : std_logic_vector(19 downto 0);
+    signal current_output_addr : std_logic_vector(19 downto 0);
+    signal final_window_pending : std_logic;
     
     -- Buffer za window podatke
     type window_buffer_t is array (0 to MAX_POOL_SIZE-1, 0 to MAX_POOL_SIZE-1) of data_array_1d(0 to PARALLEL_CHANNELS-1);
@@ -148,6 +174,11 @@ begin
     
     -- Main state machine
     process(clk, rst)
+        variable input_value : signed(DATA_WIDTH-1 downto 0);
+        variable total_value : pool_word_t;
+        variable result_value : pool_word_t;
+        variable remainder_next : unsigned(6 downto 0);
+        variable quotient_next : divide_word_t;
     begin
         if rst = '1' then
             current_state <= IDLE;
@@ -158,6 +189,16 @@ begin
             pool_h_cnt <= 0;
             pool_w_cnt <= 0;
             read_inflight <= '0';
+            average_total <= (others => (others => '0'));
+            average_magnitude <= (others => (others => '0'));
+            average_quotient <= (others => (others => '0'));
+            average_remainder <= (others => (others => '0'));
+            average_negative <= (others => '0');
+            average_divisor <= (others => '0');
+            average_bit_index <= DATA_WIDTH+5;
+            pool_result_data <= (others => (others => '0'));
+            pool_result_addr <= (others => '0');
+            final_window_pending <= '0';
             
             -- Reset pool accumulators
             for i in 0 to PARALLEL_CHANNELS-1 loop
@@ -261,9 +302,73 @@ begin
                             -- Window complete, move to next output position
                             pool_w_cnt <= 0;
                             pool_h_cnt <= 0;
+
+                            -- Save the address before advancing the output
+                            -- counters. The result is written in WRITE_OUTPUT.
+                            pool_result_addr <= current_output_addr;
+                            if batch_cnt = batch_size - 1 and
+                               channel_cnt + PARALLEL_CHANNELS >= config.channels and
+                               out_h_cnt = output_height - 1 and
+                               out_w_cnt = output_width - 1 then
+                                final_window_pending <= '1';
+                            else
+                                final_window_pending <= '0';
+                            end if;
+
+                            if config.pool_type = AVERAGE_POOL and
+                               (config.pool_size = 3 or config.pool_size = 5 or
+                                config.pool_size = 6 or config.pool_size = 7) then
+                                average_divisor <= to_unsigned(
+                                    config.pool_size * config.pool_size,
+                                    average_divisor'length);
+                                for c in 0 to PARALLEL_CHANNELS-1 loop
+                                    average_total(c) <= pool_accumulators(c).value +
+                                        resize(signed(input_data(c)), DATA_WIDTH+6);
+                                end loop;
+                            else
+                                for c in 0 to PARALLEL_CHANNELS-1 loop
+                                    input_value := signed(input_data(c));
+                                    case config.pool_type is
+                                        when MAX_POOL =>
+                                            if pool_accumulators(c).initialized = '0' or
+                                               resize(input_value, DATA_WIDTH+6) >
+                                                   pool_accumulators(c).value then
+                                                result_value := resize(input_value, DATA_WIDTH+6);
+                                            else
+                                                result_value := pool_accumulators(c).value;
+                                            end if;
+                                        when MIN_POOL =>
+                                            if pool_accumulators(c).initialized = '0' or
+                                               resize(input_value, DATA_WIDTH+6) <
+                                                   pool_accumulators(c).value then
+                                                result_value := resize(input_value, DATA_WIDTH+6);
+                                            else
+                                                result_value := pool_accumulators(c).value;
+                                            end if;
+                                        when SUM_POOL =>
+                                            result_value := pool_accumulators(c).value +
+                                                resize(input_value, DATA_WIDTH+6);
+                                        when AVERAGE_POOL =>
+                                            total_value := pool_accumulators(c).value +
+                                                resize(input_value, DATA_WIDTH+6);
+                                            case config.pool_size is
+                                                when 1 => result_value := total_value;
+                                                when 2 => result_value :=
+                                                    divide_power_of_two_trunc(total_value, 2);
+                                                when 4 => result_value :=
+                                                    divide_power_of_two_trunc(total_value, 4);
+                                                when 8 => result_value :=
+                                                    divide_power_of_two_trunc(total_value, 6);
+                                                when others => result_value := total_value;
+                                            end case;
+                                        when others =>
+                                            result_value := resize(input_value, DATA_WIDTH+6);
+                                    end case;
+                                    pool_result_data(c) <= saturate_data(result_value);
+                                end loop;
+                            end if;
                             
-                            -- The output is formed combinationally from the accumulator
-                            -- and this final input sample; clear state for the next window.
+                            -- Clear state for the next window.
                             for c in 0 to PARALLEL_CHANNELS-1 loop
                                 pool_accumulators(c).value <= (others => '0');
                                 pool_accumulators(c).count <= 0;
@@ -288,9 +393,52 @@ begin
                             end if;
                         end if;
                     end if;
+
+                when AVERAGE_PREP =>
+                    -- Convert signed totals to unsigned magnitudes before
+                    -- entering the one-bit-per-cycle restoring divider.
+                    for c in 0 to PARALLEL_CHANNELS-1 loop
+                        if average_total(c)(average_total(c)'high) = '1' then
+                            average_negative(c) <= '1';
+                            average_magnitude(c) <= unsigned(-average_total(c));
+                        else
+                            average_negative(c) <= '0';
+                            average_magnitude(c) <= unsigned(average_total(c));
+                        end if;
+                        average_quotient(c) <= (others => '0');
+                        average_remainder(c) <= (others => '0');
+                    end loop;
+                    average_bit_index <= DATA_WIDTH+5;
+
+                when AVERAGE_DIVIDE =>
+                    for c in 0 to PARALLEL_CHANNELS-1 loop
+                        remainder_next := shift_left(average_remainder(c), 1);
+                        remainder_next(0) := average_magnitude(c)(average_bit_index);
+                        quotient_next := average_quotient(c);
+                        if remainder_next >= average_divisor then
+                            remainder_next := remainder_next - average_divisor;
+                            quotient_next(average_bit_index) := '1';
+                        else
+                            quotient_next(average_bit_index) := '0';
+                        end if;
+                        average_remainder(c) <= remainder_next;
+                        average_quotient(c) <= quotient_next;
+
+                        if average_bit_index = 0 then
+                            if average_negative(c) = '1' then
+                                pool_result_data(c) <= saturate_data(-signed(quotient_next));
+                            else
+                                pool_result_data(c) <= saturate_data(signed(quotient_next));
+                            end if;
+                        end if;
+                    end loop;
+                    if average_bit_index > 0 then
+                        average_bit_index <= average_bit_index - 1;
+                    end if;
                     
                 when WRITE_OUTPUT =>
-                    -- Output results
+                    -- The registered result and address are consumed by the
+                    -- accelerator's shared RAM port while this state is active.
                     null;
                     
                 when DONE_ST =>
@@ -300,9 +448,9 @@ begin
     end process;
     
     -- Next state logic
-    process(current_state, start, batch_cnt, channel_cnt, out_h_cnt, out_w_cnt,
+        process(current_state, start, batch_cnt, channel_cnt, out_h_cnt, out_w_cnt,
             pool_h_cnt, pool_w_cnt, batch_size, config, output_height, output_width,
-            input_valid)
+            input_valid, window_complete, average_bit_index, final_window_pending)
     begin
         next_state <= current_state;
         
@@ -316,18 +464,30 @@ begin
                 next_state <= POOL_COMPUTE;
                 
             when POOL_COMPUTE =>
-                if input_valid = '1' and
-                   batch_cnt = batch_size - 1 and
-                   channel_cnt + PARALLEL_CHANNELS >= config.channels and
-                   out_h_cnt = output_height - 1 and
-                   out_w_cnt = output_width - 1 and
-                   pool_h_cnt = config.pool_size - 1 and
-                   pool_w_cnt = config.pool_size - 1 then
+                if input_valid = '1' and window_complete = '1' then
+                    if config.pool_type = AVERAGE_POOL and
+                       (config.pool_size = 3 or config.pool_size = 5 or
+                        config.pool_size = 6 or config.pool_size = 7) then
+                        next_state <= AVERAGE_PREP;
+                    else
+                        next_state <= WRITE_OUTPUT;
+                    end if;
+                end if;
+
+            when AVERAGE_PREP =>
+                next_state <= AVERAGE_DIVIDE;
+
+            when AVERAGE_DIVIDE =>
+                if average_bit_index = 0 then
                     next_state <= WRITE_OUTPUT;
                 end if;
                 
             when WRITE_OUTPUT =>
-                next_state <= DONE_ST;
+                if final_window_pending = '1' then
+                    next_state <= DONE_ST;
+                else
+                    next_state <= POOL_COMPUTE;
+                end if;
                 
             when DONE_ST =>
                 next_state <= IDLE;
@@ -360,60 +520,11 @@ begin
         out_addr := ((batch_cnt * output_height + out_h_cnt) * output_width + out_w_cnt) * 
                    config.channels + channel_cnt;
         
-        output_addr <= std_logic_vector(to_unsigned(out_addr, 20));
+        current_output_addr <= std_logic_vector(to_unsigned(out_addr, 20));
     end process;
-    
-    -- Present the complete result, including the sample currently completing the window.
-    output_data_gen: process(current_state, window_complete, input_valid,
-                             input_data, pool_accumulators, config)
-        variable result_value : signed(DATA_WIDTH+6-1 downto 0);
-        variable input_value  : signed(DATA_WIDTH-1 downto 0);
-        variable total_value  : signed(DATA_WIDTH+6-1 downto 0);
-    begin
-        for c in 0 to PARALLEL_CHANNELS-1 loop
-            output_data(c) <= (others => '0');
-            if current_state = POOL_COMPUTE and window_complete = '1' and input_valid = '1' then
-                input_value := signed(input_data(c));
-                case config.pool_type is
-                    when MAX_POOL =>
-                        if pool_accumulators(c).initialized = '0' or
-                           resize(input_value, DATA_WIDTH+6) > pool_accumulators(c).value then
-                            result_value := resize(input_value, DATA_WIDTH+6);
-                        else
-                            result_value := pool_accumulators(c).value;
-                        end if;
-                    when MIN_POOL =>
-                        if pool_accumulators(c).initialized = '0' or
-                           resize(input_value, DATA_WIDTH+6) < pool_accumulators(c).value then
-                            result_value := resize(input_value, DATA_WIDTH+6);
-                        else
-                            result_value := pool_accumulators(c).value;
-                        end if;
-                    when SUM_POOL =>
-                        result_value := pool_accumulators(c).value + resize(input_value, DATA_WIDTH+6);
-                    when AVERAGE_POOL =>
-                        total_value := pool_accumulators(c).value + resize(input_value, DATA_WIDTH+6);
-                        -- The divisor is the configured window area. Use a
-                        -- short exact path for power-of-four areas and constant
-                        -- divisors for the remaining supported window sizes.
-                        case config.pool_size is
-                            when 1 => result_value := total_value;
-                            when 2 => result_value := divide_power_of_two_trunc(total_value, 2);
-                            when 3 => result_value := total_value / to_signed(9, DATA_WIDTH+6);
-                            when 4 => result_value := divide_power_of_two_trunc(total_value, 4);
-                            when 5 => result_value := total_value / to_signed(25, DATA_WIDTH+6);
-                            when 6 => result_value := total_value / to_signed(36, DATA_WIDTH+6);
-                            when 7 => result_value := total_value / to_signed(49, DATA_WIDTH+6);
-                            when 8 => result_value := divide_power_of_two_trunc(total_value, 6);
-                            when others => result_value := total_value;
-                        end case;
-                    when others =>
-                        result_value := resize(input_value, DATA_WIDTH+6);
-                end case;
-                    output_data(c) <= saturate_data(result_value);
-            end if;
-        end loop;
-    end process;
+
+    output_addr <= pool_result_addr;
+    output_data <= pool_result_data;
     
     -- Control signals
     pool_operation_active <= '1' when current_state = POOL_COMPUTE else '0';
@@ -424,8 +535,7 @@ begin
                               read_inflight = '0' and
                               input_read_ready = '1' else '0';
     
-    output_valid_driver <= '1' when current_state = POOL_COMPUTE and
-                            window_complete = '1' and input_valid = '1' else '0';
+    output_valid_driver <= '1' when current_state = WRITE_OUTPUT else '0';
     
     output_write_en <= output_valid_driver;
     output_valid <= output_valid_driver;
