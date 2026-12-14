@@ -145,11 +145,15 @@ architecture behavioral of FPGA_accelerator is
             weight_valid   : in  std_logic;
             weight_data    : in  std_logic_vector(DATA_WIDTH-1 downto 0);
             weight_data_lane1 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
+            weight_data_lane2 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
+            weight_data_lane3 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
             weight_addr    : out std_logic_vector(15 downto 0);
             weight_read_en : out std_logic;
             bias_valid     : in  std_logic;
             bias_data      : in  std_logic_vector(DATA_WIDTH-1 downto 0);
             bias_data_lane1 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
+            bias_data_lane2 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
+            bias_data_lane3 : in std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
             bias_addr      : out std_logic_vector(7 downto 0);
             bias_read_en   : out std_logic;
             output_valid   : out std_logic;
@@ -230,9 +234,13 @@ architecture behavioral of FPGA_accelerator is
     signal conv_weight_valid  : std_logic;
     signal conv_weight_data   : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_weight_data_lane1 : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal conv_weight_data_lane2 : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal conv_weight_data_lane3 : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_bias_valid    : std_logic;
     signal conv_bias_data     : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_bias_data_lane1 : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal conv_bias_data_lane2 : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal conv_bias_data_lane3 : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_output_valid  : std_logic;
     signal conv_output_data   : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal conv_input_addr    : std_logic_vector(15 downto 0);
@@ -347,29 +355,38 @@ architecture behavioral of FPGA_accelerator is
     -- Input RAM data is sampled in PHASE_READY; both weights come from local banks.
 
     constant MAX_WEIGHT_CACHE_WORDS : integer :=
-        MAX_KERNEL_SIZE * MAX_KERNEL_SIZE * MAX_CHANNELS * ((MAX_CHANNELS + 1) / 2);
+        MAX_KERNEL_SIZE * MAX_KERNEL_SIZE * MAX_CHANNELS * ((MAX_CHANNELS + 3) / 4);
     type weight_cache_t is array (0 to MAX_WEIGHT_CACHE_WORDS-1) of
         std_logic_vector(DATA_WIDTH-1 downto 0);
     signal weight_cache_lane0, weight_cache_lane1 : weight_cache_t;
+    signal weight_cache_lane2, weight_cache_lane3 : weight_cache_t;
     signal weight_cache_q0, weight_cache_q1 : std_logic_vector(DATA_WIDTH-1 downto 0);
+    signal weight_cache_q2, weight_cache_q3 : std_logic_vector(DATA_WIDTH-1 downto 0);
     signal bias_cache_lane0, bias_cache_lane1 :
-        data_array_t(0 to (MAX_CHANNELS + 1) / 2 - 1);
+        data_array_t(0 to (MAX_CHANNELS + 3) / 4 - 1);
+    signal bias_cache_lane2, bias_cache_lane3 :
+        data_array_t(0 to (MAX_CHANNELS + 3) / 4 - 1);
+    attribute ramstyle : string;
+    attribute ramstyle of bias_cache_lane0 : signal is "logic";
+    attribute ramstyle of bias_cache_lane1 : signal is "logic";
+    attribute ramstyle of bias_cache_lane2 : signal is "logic";
+    attribute ramstyle of bias_cache_lane3 : signal is "logic";
     signal weight_load_done : std_logic;
     signal weight_load_pending0, weight_load_pending1 : std_logic;
     signal weight_load_write_bias0, weight_load_write_bias1 : std_logic;
-    signal weight_load_write_lane0, weight_load_write_lane1 : std_logic;
+    signal weight_load_write_lane0, weight_load_write_lane1 : integer range 0 to 3;
     signal weight_load_write_addr0, weight_load_write_addr1 :
         integer range 0 to MAX_WEIGHT_CACHE_WORDS-1;
     signal weight_load_tap :
         integer range 0 to MAX_KERNEL_SIZE * MAX_KERNEL_SIZE * MAX_CHANNELS;
-    signal weight_load_linear : integer range 0 to MAX_WEIGHT_CACHE_WORDS * 2;
+    signal weight_load_linear : integer range 0 to MAX_WEIGHT_CACHE_WORDS * 4;
     signal weight_load_channel : integer range 0 to MAX_CHANNELS-1;
     signal weight_load_cache_addr : integer range 0 to MAX_WEIGHT_CACHE_WORDS;
     signal bias_load_channel : integer range 0 to MAX_CHANNELS;
     signal weight_load_request, weight_load_is_bias : std_logic;
     signal weight_load_source_addr : integer range 0 to RAM_WORDS-1;
     signal weight_load_target_addr : integer range 0 to MAX_WEIGHT_CACHE_WORDS-1;
-    signal weight_load_target_lane : std_logic;
+    signal weight_load_target_lane : integer range 0 to 3;
     signal conv_weight_tap_count : integer range 1 to MAX_KERNEL_SIZE * MAX_KERNEL_SIZE * MAX_CHANNELS;
 
     -- Pooling and activation RAM read pipelines (both two clocks on Port B).
@@ -436,11 +453,15 @@ begin
             weight_valid   => conv_weight_valid,
             weight_data    => conv_weight_data,
             weight_data_lane1 => conv_weight_data_lane1,
+            weight_data_lane2 => conv_weight_data_lane2,
+            weight_data_lane3 => conv_weight_data_lane3,
             weight_addr    => conv_weight_addr,
             weight_read_en => conv_weight_read_en,
             bias_valid     => conv_bias_valid,
             bias_data      => conv_bias_data,
             bias_data_lane1 => conv_bias_data_lane1,
+            bias_data_lane2 => conv_bias_data_lane2,
+            bias_data_lane3 => conv_bias_data_lane3,
             bias_addr      => conv_bias_addr,
             bias_read_en   => conv_bias_read_en,
             output_valid   => conv_output_valid,
@@ -618,8 +639,12 @@ begin
     conv_input_data  <= ram_q_i;
     conv_weight_data <= weight_cache_q0;
     conv_weight_data_lane1 <= weight_cache_q1;
+    conv_weight_data_lane2 <= weight_cache_q2;
+    conv_weight_data_lane3 <= weight_cache_q3;
     conv_bias_data <= bias_cache_lane0(to_integer(unsigned(conv_bias_addr)));
     conv_bias_data_lane1 <= bias_cache_lane1(to_integer(unsigned(conv_bias_addr)));
+    conv_bias_data_lane2 <= bias_cache_lane2(to_integer(unsigned(conv_bias_addr)));
+    conv_bias_data_lane3 <= bias_cache_lane3(to_integer(unsigned(conv_bias_addr)));
     conv_input_valid  <= conv_data_ready;
     conv_weight_valid <= conv_data_ready;
     conv_bias_valid   <= conv_data_ready and conv_need_bias;
@@ -631,10 +656,9 @@ begin
     weight_load_source_addr <= conv_weight_base + weight_load_linear
         when weight_load_is_bias = '0' else conv_bias_base + bias_load_channel;
     weight_load_target_addr <= weight_load_cache_addr
-        when weight_load_is_bias = '0' else bias_load_channel / 2;
-    weight_load_target_lane <= '1' when
-        ((weight_load_channel mod 2 = 1) and weight_load_is_bias = '0') or
-        ((bias_load_channel mod 2 = 1) and weight_load_is_bias = '1') else '0';
+        when weight_load_is_bias = '0' else bias_load_channel / 4;
+    weight_load_target_lane <= weight_load_channel mod 4
+        when weight_load_is_bias = '0' else bias_load_channel mod 4;
 
     -- Synchronous read from both local weight banks. The input RAM and these
     -- two banks are read together during the input-fetch phases.
@@ -645,6 +669,10 @@ begin
                 weight_cache_q0 <= weight_cache_lane0(
                     to_integer(unsigned(conv_weight_addr)));
                 weight_cache_q1 <= weight_cache_lane1(
+                    to_integer(unsigned(conv_weight_addr)));
+                weight_cache_q2 <= weight_cache_lane2(
+                    to_integer(unsigned(conv_weight_addr)));
+                weight_cache_q3 <= weight_cache_lane3(
                     to_integer(unsigned(conv_weight_addr)));
             end if;
         end if;
@@ -661,8 +689,8 @@ begin
             weight_load_pending1 <= '0';
             weight_load_write_bias0 <= '0';
             weight_load_write_bias1 <= '0';
-            weight_load_write_lane0 <= '0';
-            weight_load_write_lane1 <= '0';
+            weight_load_write_lane0 <= 0;
+            weight_load_write_lane1 <= 0;
             weight_load_write_addr0 <= 0;
             weight_load_write_addr1 <= 0;
             weight_load_tap <= 0;
@@ -700,7 +728,7 @@ begin
                         else
                             weight_load_channel <= weight_load_channel + 1;
                         end if;
-                        if weight_load_channel mod 2 = 1 or
+                            if weight_load_channel mod 4 = 3 or
                            weight_load_channel + 1 >= conv_output_channels then
                             weight_load_cache_addr <= weight_load_cache_addr + 1;
                         end if;
@@ -711,15 +739,19 @@ begin
 
                 if weight_load_pending1 = '1' then
                     if weight_load_write_bias1 = '1' then
-                        if weight_load_write_lane1 = '0' then
-                            bias_cache_lane0(weight_load_write_addr1) <= ram_q_i;
-                        else
-                            bias_cache_lane1(weight_load_write_addr1) <= ram_q_i;
-                        end if;
-                    elsif weight_load_write_lane1 = '0' then
-                        weight_cache_lane0(weight_load_write_addr1) <= ram_q_i;
+                        case weight_load_write_lane1 is
+                            when 0 => bias_cache_lane0(weight_load_write_addr1) <= ram_q_i;
+                            when 1 => bias_cache_lane1(weight_load_write_addr1) <= ram_q_i;
+                            when 2 => bias_cache_lane2(weight_load_write_addr1) <= ram_q_i;
+                            when others => bias_cache_lane3(weight_load_write_addr1) <= ram_q_i;
+                        end case;
                     else
-                        weight_cache_lane1(weight_load_write_addr1) <= ram_q_i;
+                        case weight_load_write_lane1 is
+                            when 0 => weight_cache_lane0(weight_load_write_addr1) <= ram_q_i;
+                            when 1 => weight_cache_lane1(weight_load_write_addr1) <= ram_q_i;
+                            when 2 => weight_cache_lane2(weight_load_write_addr1) <= ram_q_i;
+                            when others => weight_cache_lane3(weight_load_write_addr1) <= ram_q_i;
+                        end case;
                     end if;
                 end if;
 
