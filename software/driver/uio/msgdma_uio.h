@@ -8,11 +8,12 @@
  *   volatile struct msgdma_reg *m2s = (void *)((char *)lw_base + MSGDMA0_OFFSET);
  *   volatile struct msgdma_reg *s2m = (void *)((char *)lw_base + MSGDMA1_OFFSET);
  *
- * Descriptor programming sequence (poll-based):
+ * Descriptor programming sequence:
  *   1. Write read_addr / write_addr / len
  *   2. Memory barrier (__sync_synchronize)
  *   3. Write desc_ctrl | GO   ← commits descriptor, DMA starts
- *   4. Poll csr_status & BUSY until 0
+ *   4. Queue additional descriptors while the FIFO has capacity, then poll
+ *      csr_status / descriptor fill until all queued work has drained.
  */
 
 #ifndef MSGDMA_UIO_H
@@ -100,6 +101,7 @@ struct msgdma_reg {
  * Buffer / transfer constants (must match kernel driver and FPGA generics)
  * ------------------------------------------------------------------------- */
 #define DMA_BUF_SIZE        (1u << 20)          /* 1 MB per TX/RX buffer    */
+#define MSGDMA_DESCRIPTOR_FIFO_DEPTH 128u       /* Qsys m2s descriptor FIFO */
 
 /* Must not exceed MAX_BYTE configured for the Neurax mSGDMA instances in Qsys. */
 #define MSGDMA_MAX_TRANSFER_BYTES 4096u

@@ -13,11 +13,18 @@
 
 #define UIO_CMD_OP_POOLING    (1u << 1)
 #define UIO_CMD_OP_ACTIVATION (2u << 1)
+#define NEURAX_FPGA_CLOCK_HZ 50000000ULL
 
 struct neurax_uio_backend {
     struct neurax_uio_ctx ctx;
     int byte_swap_words;
     size_t conv_tile_count;
+    uint64_t pack_us;
+    uint64_t upload_us;
+    uint64_t compute_us;
+    uint64_t readback_us;
+    uint64_t fpga_cycles;
+    size_t fpga_cycle_samples;
 };
 
 static int checked_mul_size(size_t a, size_t b, size_t *result)
@@ -84,11 +91,14 @@ static void pause_us(uint32_t microseconds)
 static int start_conv(struct neurax_uio_ctx *ctx, uint32_t kernel,
                       uint32_t stride, uint32_t input_channels,
                       uint32_t output_channels, uint32_t frame_height,
-                      uint32_t frame_width)
+                      uint32_t frame_width, uint32_t *fpga_cycles_out)
 {
     volatile uint32_t status;
     uint64_t deadline;
     uint64_t next_report;
+
+    if (fpga_cycles_out)
+        *fpga_cycles_out = 0;
 
     ctx->neurax->reg_cmd = 0;
     usleep_ms(1);
@@ -134,8 +144,11 @@ static int start_conv(struct neurax_uio_ctx *ctx, uint32_t kernel,
             }
             return -1;
         }
-        if (status & STATUS_DONE)
+        if (status & STATUS_DONE) {
+            if (fpga_cycles_out)
+                *fpga_cycles_out = ctx->neurax->reg_debug_cycles;
             return 0;
+        }
         if (now_us() >= next_report) {
             fprintf(stderr, "[UIO tile] waiting for Conv completion (STATUS=0x%08x)\n",
                     status);
@@ -230,6 +243,33 @@ void neurax_uio_backend_close(void *opaque)
     struct neurax_uio_backend *backend = opaque;
     if (!backend)
         return;
+    if (backend->conv_tile_count != 0) {
+        fprintf(stderr,
+                "[UIO timing] Conv tiles=%zu pack=%.3fs upload=%.3fs "
+                "compute=%.3fs readback=%.3fs total=%.3fs\n",
+                backend->conv_tile_count,
+                backend->pack_us / 1e6, backend->upload_us / 1e6,
+                backend->compute_us / 1e6, backend->readback_us / 1e6,
+                (backend->pack_us + backend->upload_us +
+                 backend->compute_us + backend->readback_us) / 1e6);
+        if (backend->fpga_cycle_samples == backend->conv_tile_count) {
+            const double fpga_seconds = (double)backend->fpga_cycles /
+                                        NEURAX_FPGA_CLOCK_HZ;
+            fprintf(stderr,
+                    "[UIO FPGA timing] cycles=%llu active=%.3fs "
+                    "host_overhead=%.3fs samples=%zu/%zu\n",
+                    (unsigned long long)backend->fpga_cycles, fpga_seconds,
+                    backend->compute_us / 1e6 - fpga_seconds,
+                    backend->fpga_cycle_samples, backend->conv_tile_count);
+        } else {
+            fprintf(stderr,
+                    "[UIO FPGA timing] cycle counter unavailable for %zu/%zu "
+                    "tiles; rebuild and program the FPGA bitstream\n",
+                    backend->conv_tile_count - backend->fpga_cycle_samples,
+                    backend->conv_tile_count);
+        }
+        fflush(stderr);
+    }
     neurax_uio_deinit(&backend->ctx);
     free(backend);
 }
@@ -250,6 +290,12 @@ int neurax_uio_backend_conv_tile(void *opaque,
     size_t output_h, output_w;
     double input_max = 0.0, weight_max = 0.0, output_bound = 0.0;
     double input_scale, weight_scale, output_scale;
+    uint64_t phase_start = 0;
+    uint64_t tile_pack_us = 0, tile_upload_us = 0;
+    uint64_t tile_compute_us = 0, tile_readback_us = 0;
+    uint32_t tile_fpga_cycles = 0;
+    ssize_t upload_result;
+    int operation_result;
     int result = -1;
 
     if (!backend || !tile || !input_nhwc || !weights_hwio || !bias ||
@@ -280,6 +326,7 @@ int neurax_uio_backend_conv_tile(void *opaque,
         fflush(stderr);
     }
     ctx = &backend->ctx;
+    phase_start = now_us();
 
     if (neurax_layout_conv(&layout,
                            (uint32_t)tile->tile_input_height,
@@ -380,9 +427,15 @@ int neurax_uio_backend_conv_tile(void *opaque,
             input_scale, weight_scale, output_scale, output_bound);
         fflush(stderr);
     }
-    if (neurax_dma_write(ctx, ram,
-                         (size_t)layout.end_word * sizeof(*ram)) !=
-        (ssize_t)((size_t)layout.end_word * sizeof(*ram))) {
+    tile_pack_us = now_us() - phase_start;
+    backend->pack_us += tile_pack_us;
+
+    phase_start = now_us();
+    upload_result = neurax_dma_write(ctx, ram,
+                                     (size_t)layout.end_word * sizeof(*ram));
+    tile_upload_us = now_us() - phase_start;
+    backend->upload_us += tile_upload_us;
+    if (upload_result != (ssize_t)((size_t)layout.end_word * sizeof(*ram))) {
         fprintf(stderr, "[UIO tile] RAM upload failed on Conv tile %zu\n",
             backend->conv_tile_count);
         goto cleanup;
@@ -390,23 +443,40 @@ int neurax_uio_backend_conv_tile(void *opaque,
     if (backend->conv_tile_count == 1 || backend->conv_tile_count % 8 == 0)
         fprintf(stderr, "[UIO tile] RAM upload complete; starting Conv tile %zu\n",
                 backend->conv_tile_count);
-    if (start_conv(ctx, (uint32_t)tile->effective_kernel,
-                   (uint32_t)tile->stride,
-                   (uint32_t)tile->input_channel_count,
-                   (uint32_t)tile->output_channel_count,
-                   (uint32_t)tile->tile_input_height,
-                   (uint32_t)tile->tile_input_width) < 0)
+    phase_start = now_us();
+    operation_result = start_conv(ctx, (uint32_t)tile->effective_kernel,
+                                  (uint32_t)tile->stride,
+                                  (uint32_t)tile->input_channel_count,
+                                  (uint32_t)tile->output_channel_count,
+                                  (uint32_t)tile->tile_input_height,
+                                  (uint32_t)tile->tile_input_width,
+                                  &tile_fpga_cycles);
+    tile_compute_us = now_us() - phase_start;
+    backend->compute_us += tile_compute_us;
+    backend->fpga_cycles += tile_fpga_cycles;
+    if (tile_fpga_cycles != 0)
+        ++backend->fpga_cycle_samples;
+    if (operation_result < 0)
         goto cleanup;
+
+    fprintf(stderr,
+            "[UIO FPGA cycle] tile=%zu cycles=%u active=%.3fms\n",
+            backend->conv_tile_count, tile_fpga_cycles,
+            (double)tile_fpga_cycles * 1000.0 / NEURAX_FPGA_CLOCK_HZ);
 
     const uint32_t max_chunk_words = MSGDMA_MAX_TRANSFER_BYTES / sizeof(uint32_t);
     uint32_t *rx_words = (uint32_t *)ctx->rx_buf;
+    phase_start = now_us();
     for (uint32_t offset = 0; offset < layout.output_words;
          offset += max_chunk_words) {
         uint32_t count = layout.output_words - offset;
         if (count > max_chunk_words)
             count = max_chunk_words;
-        if (readback_ram_chunk(ctx, layout.output_base + offset, count) < 0)
+        if (readback_ram_chunk(ctx, layout.output_base + offset, count) < 0) {
+            tile_readback_us = now_us() - phase_start;
+            backend->readback_us += tile_readback_us;
             goto cleanup;
+        }
         for (uint32_t i = 0; i < count; ++i) {
             const uint32_t raw = rx_words[layout.output_base + offset + i];
             const int32_t fixed = (int32_t)encode_word(
@@ -416,7 +486,22 @@ int neurax_uio_backend_conv_tile(void *opaque,
                 (float)((double)fixed / (256.0 * output_scale));
         }
     }
+    tile_readback_us = now_us() - phase_start;
+    backend->readback_us += tile_readback_us;
     result = 0;
+
+    if (backend->conv_tile_count == 1 || backend->conv_tile_count % 32 == 0) {
+        fprintf(stderr,
+                "[UIO timing] tile=%zu pack=%.2fms upload=%.2fms "
+                "compute=%.2fms fpga_cycles=%u fpga=%.2fms "
+                "readback=%.2fms\n",
+                backend->conv_tile_count, tile_pack_us / 1000.0,
+                tile_upload_us / 1000.0, tile_compute_us / 1000.0,
+                tile_fpga_cycles,
+                (double)tile_fpga_cycles * 1000.0 / NEURAX_FPGA_CLOCK_HZ,
+                tile_readback_us / 1000.0);
+        fflush(stderr);
+    }
 
 cleanup:
     free(quantized);

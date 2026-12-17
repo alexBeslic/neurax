@@ -311,7 +311,8 @@ ssize_t neurax_dma_write(struct neurax_uio_ctx *ctx,
                          const void *src, size_t len)
 {
     if (len == 0) return 0;
-    if (len > FPGA_RAM_BYTES) {
+    if (!ctx || !src || !ctx->tx_buf || len > FPGA_RAM_BYTES ||
+        len > DMA_BUF_SIZE) {
         fprintf(stderr, "[DMA write] %zu bytes exceeds the %u-byte FPGA RAM capacity\n",
                 len, FPGA_RAM_BYTES);
         return -1;
@@ -321,53 +322,68 @@ ssize_t neurax_dma_write(struct neurax_uio_ctx *ctx,
     if (neurax_reset_write_pointer(ctx) < 0)
         return -1;
 
-    size_t total = len > DMA_BUF_SIZE ? DMA_BUF_SIZE : len;
-    size_t offset = 0;
-
-    while (offset < total) {
-        size_t user_len = total - offset;
-        if (user_len > MSGDMA_MAX_TRANSFER_BYTES)
-            user_len = MSGDMA_MAX_TRANSFER_BYTES;
-
-        /* mSGDMA requires full-word (4-byte) transfers; pad the final chunk. */
-        uint32_t dma_len = ((uint32_t)user_len + 3u) & ~3u;
-        memcpy(ctx->tx_buf, (const uint8_t *)src + offset, user_len);
-        if (dma_len > user_len)
-            memset((uint8_t *)ctx->tx_buf + user_len, 0, dma_len - user_len);
-
-        /* Keep the pointer continuous across payload chunks. */
-        msgdma_push_descr(ctx->m2s, (uint32_t)ctx->tx_phys, 0, dma_len, 0);
-
-        uint32_t status = ctx->m2s->csr_status;
-
-        uint64_t deadline = now_us() + DMA_TIMEOUT_US;
-        do {
-            status = ctx->m2s->csr_status;
-            if (!(status & CSR_ST_BUSY)) break;
-            usleep_ms(1);
-        } while (now_us() < deadline);
-
-        if (status & CSR_ST_BUSY) {
-            fprintf(stderr,
-                    "[DMA write] timeout at byte %zu: CSR=0x%08x "
-                    "fill=0x%08x resp=%u\n",
-                    offset, status, ctx->m2s->csr_fill_lvl,
-                    ctx->m2s->csr_resp_fill);
-            msgdma_reset(ctx->m2s);
-            return -1;
-        }
-        if (status & (CSR_ST_STOPPED_ON_ERR | CSR_ST_STOPPED_EOP)) {
-            fprintf(stderr,
-                    "[DMA write] stopped at byte %zu: CSR=0x%08x\n",
-                    offset, status);
-            msgdma_reset(ctx->m2s);
-            return -1;
-        }
-
-        offset += user_len;
+    const size_t total = len;
+    const size_t dma_total = (total + 3u) & ~(size_t)3u;
+    const size_t descriptor_count =
+        (dma_total + MSGDMA_MAX_TRANSFER_BYTES - 1u) /
+        MSGDMA_MAX_TRANSFER_BYTES;
+    if (ctx->tx_phys > UINT32_MAX ||
+        dma_total - 1u > (size_t)(UINT32_MAX - ctx->tx_phys)) {
+        fprintf(stderr, "[DMA write] TX buffer range is outside 32-bit address space\n");
+        return -1;
+    }
+    if (descriptor_count > MSGDMA_DESCRIPTOR_FIFO_DEPTH) {
+        fprintf(stderr,
+                "[DMA write] %zu descriptors exceed configured FIFO depth %u\n",
+                descriptor_count, MSGDMA_DESCRIPTOR_FIFO_DEPTH);
+        return -1;
     }
 
-    return (ssize_t)total;
+    /* Stage the complete image before queuing descriptors. The largest RAM
+     * image is 256 KiB, so every descriptor can reference a distinct TX offset
+     * while the descriptor FIFO drains asynchronously. */
+    memcpy(ctx->tx_buf, src, total);
+    if (dma_total > total)
+        memset((uint8_t *)ctx->tx_buf + total, 0, dma_total - total);
+    __sync_synchronize();
+
+    size_t offset = 0;
+    while (offset < dma_total) {
+        size_t dma_len = dma_total - offset;
+        if (dma_len > MSGDMA_MAX_TRANSFER_BYTES)
+            dma_len = MSGDMA_MAX_TRANSFER_BYTES;
+        const uintptr_t source = ctx->tx_phys + offset;
+        /* Descriptors remain ordered, so the FPGA RAM write pointer advances
+         * continuously across the queued 4 KiB transfers. */
+        msgdma_push_descr(ctx->m2s, (uint32_t)source, 0,
+                          (uint32_t)dma_len, 0);
+        offset += dma_len;
+    }
+
+    uint32_t status = 0;
+    uint32_t fill = 0;
+    const uint64_t deadline = now_us() + DMA_TIMEOUT_US;
+    do {
+        status = ctx->m2s->csr_status;
+        fill = ctx->m2s->csr_fill_lvl;
+        if (status & (CSR_ST_STOPPED_ON_ERR | CSR_ST_STOPPED_EOP)) {
+            fprintf(stderr,
+                    "[DMA write] stopped: CSR=0x%08x fill=0x%08x resp=%u\n",
+                    status, fill, ctx->m2s->csr_resp_fill);
+            msgdma_reset(ctx->m2s);
+            return -1;
+        }
+        if (!(status & CSR_ST_BUSY) && (fill >> 16) == 0)
+            return (ssize_t)total;
+        usleep_ms(1);
+    } while (now_us() < deadline);
+
+    fprintf(stderr,
+            "[DMA write] timeout draining %zu descriptors: CSR=0x%08x "
+            "fill=0x%08x resp=%u\n",
+            descriptor_count, status, fill, ctx->m2s->csr_resp_fill);
+    msgdma_reset(ctx->m2s);
+    return -1;
 }
 
 /* Wait until both the FPGA source FSM and the s2m DMA finish the readback. */

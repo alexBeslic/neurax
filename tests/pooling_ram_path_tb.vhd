@@ -41,16 +41,16 @@ architecture sim of pooling_ram_path_tb is
     signal batch_size : integer range 1 to MAX_BATCH_SIZE := 1;
     signal input_valid : std_logic := '0';
     signal input_data : data_array_1d(0 to 0) := (others => (others => '0'));
-    signal input_addr : std_logic_vector(17 downto 0);
+    signal input_addr : std_logic_vector(19 downto 0);
     signal input_read_en : std_logic;
     signal input_read_ready : std_logic;
     signal output_valid : std_logic;
     signal output_data : data_array_1d(0 to 0);
-    signal output_addr : std_logic_vector(17 downto 0);
+    signal output_addr : std_logic_vector(19 downto 0);
     signal output_write_en : std_logic;
     signal read_pending : std_logic := '0';
     signal read_pending_d : std_logic := '0';
-    signal ram_address_reg : std_logic_vector(17 downto 0) := (others => '0');
+    signal ram_address_reg : std_logic_vector(19 downto 0) := (others => '0');
     signal ram_q : std_logic_vector(DATA_WIDTH-1 downto 0) := (others => '0');
 
     function init_ram return ram_t is
@@ -175,7 +175,7 @@ begin
                     report "pooling output address outside expected range"
                     severity failure;
                 write_address := OUTPUT_BASE + to_integer(unsigned(output_addr));
-                ram_address_reg <= std_logic_vector(to_unsigned(write_address, 18));
+                ram_address_reg <= std_logic_vector(to_unsigned(write_address, 20));
                 ram(write_address) <= output_data(0);
             elsif input_read_en = '1' and input_read_ready = '1' then
                 assert to_integer(unsigned(input_addr)) < INPUT_WORDS

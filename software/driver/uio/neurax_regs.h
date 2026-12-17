@@ -19,7 +19,7 @@ typedef struct {
     volatile uint32_t reg_data_read; /**< [15:0] start word, [31:16] word count */
     volatile uint32_t reg_reserved_11; /**< Reserved register */
     volatile uint32_t reg_reserved_12; /**< Reserved register */
-    volatile uint32_t reg_reserved_13; /**< Reserved register */
+    const volatile uint32_t reg_debug_cycles; /**< Last accelerator operation cycle count */
     volatile uint32_t reg_reserved_14; /**< Reserved register */
     const volatile uint32_t reg_read_only; /**< Magic number 0xCAB00D1E*/
 } neurax_reg_t;
