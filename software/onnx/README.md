@@ -97,6 +97,25 @@ the original ONNX model with
 The comparison reports top-5 indices, top-1 agreement, and numerical error. Do not
 compare against a different image or preprocessing result.
 
+## CPU vs CPU+FPGA benchmark
+
+Build the benchmark with `make benchmark` on the target. Run it with:
+
+```sh
+./build/neurax_benchmark model.nxb input.f32 100 native
+```
+
+The last argument is `swap` or `native` and selects the FPGA board byte-order
+mode. The benchmark reloads and initializes the model once for each mode, executes
+one warm-up graph run, then measures `iterations` graph executions. Conv, ReLU,
+and MaxPool use software kernels in the `cpu` mode. In `cpu_fpga` mode, those
+operations use the existing UIO/mSGDMA FPGA callbacks. Other ONNX operators are
+CPU-executed in both modes.
+
+The CSV result prints average graph time for both modes and the CPU/FPGA speedup.
+For a stable comparison, run on the target board, keep the board state unchanged,
+and use the same model, input, RBF, and iteration count for both modes.
+
 Convert an image to the model's one-image input tensor with
 `python3 ../../tools/image_to_f32.py photo.jpg input.f32 --model model.onnx`.
 The converter reads a static rank-4, batch-1 float32 input shape from the ONNX file

@@ -61,6 +61,7 @@ typedef struct {
     size_t tensor_count;
     const neurax_node_t *nodes;
     size_t node_count;
+    int cpu_fallback;
     neurax_fpga_execute_fn fpga_execute;
     void *fpga_user;
     neurax_conv_tile_execute_fn fpga_conv_execute;

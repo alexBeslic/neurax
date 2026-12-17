@@ -212,8 +212,7 @@ static int conv_output_dim(size_t input, size_t pad_before, size_t pad_after,
 
 static int run_conv(neurax_graph_t *graph, const neurax_node_t *node)
 {
-    if (!graph->fpga_conv_execute ||
-        (node->input_count != 2 && node->input_count != 3))
+    if (node->input_count != 2 && node->input_count != 3)
         return -1;
 
     const neurax_tensor_t *input = &graph->tensors[node->input[0]];
@@ -249,6 +248,56 @@ static int run_conv(neurax_graph_t *graph, const neurax_node_t *node)
     if (bias && (!tensor_valid(bias) || bias->rank != 1 ||
                  bias->dims[0] != weights->dims[0]))
         return -1;
+
+    if (!graph->fpga_conv_execute) {
+        if (!graph->cpu_fallback)
+            return -1;
+        for (size_t n = 0; n < input->dims[0]; ++n) {
+            for (size_t oc = 0; oc < weights->dims[0]; ++oc) {
+                size_t group = oc / (weights->dims[0] / geometry->groups);
+                size_t input_channels = input->dims[1] / geometry->groups;
+                for (size_t oy = 0; oy < output->dims[2]; ++oy) {
+                    for (size_t ox = 0; ox < output->dims[3]; ++ox) {
+                        double sum = bias ? bias->data[oc] : 0.0;
+                        for (size_t ic = 0; ic < input_channels; ++ic) {
+                            size_t input_channel = group * input_channels + ic;
+                            for (size_t ky = 0; ky < geometry->kernel_height; ++ky) {
+                                size_t iy_base = oy * geometry->stride_height +
+                                                 ky * geometry->dilation_height;
+                                if (iy_base < geometry->pad_top)
+                                    continue;
+                                size_t iy = iy_base - geometry->pad_top;
+                                if (iy >= input->dims[2])
+                                    continue;
+                                for (size_t kx = 0; kx < geometry->kernel_width; ++kx) {
+                                    size_t ix_base = ox * geometry->stride_width +
+                                                     kx * geometry->dilation_width;
+                                    if (ix_base < geometry->pad_left)
+                                        continue;
+                                    size_t ix = ix_base - geometry->pad_left;
+                                    if (ix >= input->dims[3])
+                                        continue;
+                                    size_t input_index =
+                                        ((n * input->dims[1] + input_channel) *
+                                         input->dims[2] + iy) * input->dims[3] + ix;
+                                    size_t weight_index =
+                                        ((oc * weights->dims[1] + ic) *
+                                         weights->dims[2] + ky) * weights->dims[3] + kx;
+                                    sum += (double)input->data[input_index] *
+                                           weights->data[weight_index];
+                                }
+                            }
+                        }
+                        size_t output_index =
+                            ((n * output->dims[1] + oc) *
+                             output->dims[2] + oy) * output->dims[3] + ox;
+                        output->data[output_index] = (float)sum;
+                    }
+                }
+            }
+        }
+        return 0;
+    }
 
     neurax_conv2d_tiling_t actual_geometry = *geometry;
     actual_geometry.input_height = input->dims[2];
@@ -303,12 +352,72 @@ static int run_node(neurax_graph_t *graph, const neurax_node_t *node)
         return run_reshape(graph, node);
     case NEURAX_OP_FPGA_CONV:
         return run_conv(graph, node);
-    case NEURAX_OP_FPGA_RELU:
-    case NEURAX_OP_FPGA_MAXPOOL:
-        return graph->fpga_execute
-             ? graph->fpga_execute(graph->fpga_user, node,
-                                   graph->tensors, graph->tensor_count)
-             : -1;
+    case NEURAX_OP_FPGA_RELU: {
+        if (graph->fpga_execute)
+            return graph->fpga_execute(graph->fpga_user, node,
+                                       graph->tensors, graph->tensor_count);
+        if (!graph->cpu_fallback || node->input_count != 1 ||
+            node->input[0] >= graph->tensor_count ||
+            node->output >= graph->tensor_count)
+            return -1;
+        const neurax_tensor_t *in = &graph->tensors[node->input[0]];
+        neurax_tensor_t *out = &graph->tensors[node->output];
+        if (!tensor_valid(in) || !tensor_valid(out) || in->count != out->count)
+            return -1;
+        for (size_t i = 0; i < in->count; ++i)
+            out->data[i] = in->data[i] > 0.0f ? in->data[i] : 0.0f;
+        return 0;
+    }
+    case NEURAX_OP_FPGA_MAXPOOL: {
+        if (graph->fpga_execute)
+            return graph->fpga_execute(graph->fpga_user, node,
+                                       graph->tensors, graph->tensor_count);
+        if (!graph->cpu_fallback || node->input_count != 1)
+            return -1;
+        const neurax_tensor_t *in = &graph->tensors[node->input[0]];
+        neurax_tensor_t *out = &graph->tensors[node->output];
+        const size_t window = node->attr.pool.window;
+        const size_t stride = node->attr.pool.stride;
+        if (!tensor_valid(in) || !tensor_valid(out) || in->rank != 4 ||
+            out->rank != 4 || window == 0 || stride == 0 ||
+            node->attr.pool.dilation != 1 || node->attr.pool.ceil_mode)
+            return -1;
+        for (size_t n = 0; n < out->dims[0]; ++n) {
+            for (size_t c = 0; c < out->dims[1]; ++c) {
+                for (size_t oy = 0; oy < out->dims[2]; ++oy) {
+                    for (size_t ox = 0; ox < out->dims[3]; ++ox) {
+                        float maximum = -INFINITY;
+                        for (size_t ky = 0; ky < window; ++ky) {
+                            size_t iy_base = oy * stride + ky;
+                            if (iy_base < node->attr.pool.pad_top)
+                                continue;
+                            size_t iy = iy_base - node->attr.pool.pad_top;
+                            if (iy >= in->dims[2])
+                                continue;
+                            for (size_t kx = 0; kx < window; ++kx) {
+                                size_t ix_base = ox * stride + kx;
+                                if (ix_base < node->attr.pool.pad_left)
+                                    continue;
+                                size_t ix = ix_base - node->attr.pool.pad_left;
+                                if (ix >= in->dims[3])
+                                    continue;
+                                size_t index =
+                                    ((n * in->dims[1] + c) * in->dims[2] + iy) *
+                                    in->dims[3] + ix;
+                                if (in->data[index] > maximum)
+                                    maximum = in->data[index];
+                            }
+                        }
+                        size_t out_index =
+                            ((n * out->dims[1] + c) * out->dims[2] + oy) *
+                            out->dims[3] + ox;
+                        out->data[out_index] = maximum;
+                    }
+                }
+            }
+        }
+        return 0;
+    }
     default:
         return -1;
     }

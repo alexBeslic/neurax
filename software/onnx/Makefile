@@ -106,5 +106,10 @@ $(BUILD_DIR)/neurax_run_model: neurax_run_model.c $(LIB) neurax_model.h neurax_u
 
 runner: $(BUILD_DIR)/neurax_run_model
 
+$(BUILD_DIR)/neurax_benchmark: neurax_benchmark.c $(LIB) neurax_model.h neurax_uio_backend.h
+	$(CC) -std=c11 $(CFLAGS) $< $(LIB) -lm -o $@
+
+benchmark: $(BUILD_DIR)/neurax_benchmark
+
 clean:
 	rm -rf $(BUILD_DIR)
