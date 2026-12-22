@@ -44,7 +44,7 @@ module soc_system_DMA_neurax_read (
 		.MODE                        (1),
 		.RESPONSE_PORT               (2),
 		.DESCRIPTOR_INTERFACE        (0),
-		.DESCRIPTOR_FIFO_DEPTH       (256),
+		.DESCRIPTOR_FIFO_DEPTH       (64),
 		.ENHANCED_FEATURES           (0),
 		.DESCRIPTOR_WIDTH            (128),
 		.DESCRIPTOR_BYTEENABLE_WIDTH (16)
@@ -89,8 +89,8 @@ module soc_system_DMA_neurax_read (
 
 	read_master #(
 		.DATA_WIDTH                (32),
-		.LENGTH_WIDTH              (13),
-		.FIFO_DEPTH                (2048),
+		.LENGTH_WIDTH              (17),
+		.FIFO_DEPTH                (64),
 		.STRIDE_ENABLE             (0),
 		.BURST_ENABLE              (0),
 		.PACKET_ENABLE             (0),
@@ -101,7 +101,7 @@ module soc_system_DMA_neurax_read (
 		.BYTE_ENABLE_WIDTH         (4),
 		.BYTE_ENABLE_WIDTH_LOG2    (2),
 		.ADDRESS_WIDTH             (32),
-		.FIFO_DEPTH_LOG2           (11),
+		.FIFO_DEPTH_LOG2           (6),
 		.SYMBOL_WIDTH              (8),
 		.NUMBER_OF_SYMBOLS         (4),
 		.NUMBER_OF_SYMBOLS_LOG2    (2),

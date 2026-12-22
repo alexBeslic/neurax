@@ -186,16 +186,16 @@
   <parameter name="BURST_WRAPPING_SUPPORT" value="0" />
   <parameter name="CHANNEL_ENABLE" value="1" />
   <parameter name="CHANNEL_WIDTH" value="1" />
-  <parameter name="DATA_FIFO_DEPTH" value="2048" />
+  <parameter name="DATA_FIFO_DEPTH" value="64" />
   <parameter name="DATA_WIDTH" value="32" />
-  <parameter name="DESCRIPTOR_FIFO_DEPTH" value="256" />
+  <parameter name="DESCRIPTOR_FIFO_DEPTH" value="64" />
   <parameter name="ENHANCED_FEATURES" value="0" />
   <parameter name="ERROR_ENABLE" value="1" />
   <parameter name="ERROR_WIDTH" value="1" />
   <parameter name="EXPOSE_ST_PORT" value="0" />
   <parameter name="FIX_ADDRESS_WIDTH" value="32" />
   <parameter name="MAX_BURST_COUNT" value="2" />
-  <parameter name="MAX_BYTE" value="4096" />
+  <parameter name="MAX_BYTE" value="65536" />
   <parameter name="MAX_STRIDE" value="1" />
   <parameter name="MODE" value="1" />
   <parameter name="PACKET_ENABLE" value="0" />
@@ -233,16 +233,16 @@
   <parameter name="BURST_WRAPPING_SUPPORT" value="0" />
   <parameter name="CHANNEL_ENABLE" value="0" />
   <parameter name="CHANNEL_WIDTH" value="8" />
-  <parameter name="DATA_FIFO_DEPTH" value="256" />
+  <parameter name="DATA_FIFO_DEPTH" value="64" />
   <parameter name="DATA_WIDTH" value="32" />
-  <parameter name="DESCRIPTOR_FIFO_DEPTH" value="128" />
+  <parameter name="DESCRIPTOR_FIFO_DEPTH" value="64" />
   <parameter name="ENHANCED_FEATURES" value="0" />
   <parameter name="ERROR_ENABLE" value="1" />
   <parameter name="ERROR_WIDTH" value="1" />
   <parameter name="EXPOSE_ST_PORT" value="0" />
   <parameter name="FIX_ADDRESS_WIDTH" value="32" />
   <parameter name="MAX_BURST_COUNT" value="2" />
-  <parameter name="MAX_BYTE" value="4096" />
+  <parameter name="MAX_BYTE" value="65536" />
   <parameter name="MAX_STRIDE" value="1" />
   <parameter name="MODE" value="2" />
   <parameter name="PACKET_ENABLE" value="1" />
@@ -797,9 +797,9 @@
    kind="neurax_avalon_accelerator"
    version="1.0"
    enabled="1">
-   <parameter name="PARALLEL_UNITS" value="1" />
+  <parameter name="PARALLEL_UNITS" value="1" />
   <parameter name="g_ADDR_WIDTH" value="4" />
-   <parameter name="g_DATA_ADDR_WIDTH" value="16" />
+  <parameter name="g_DATA_ADDR_WIDTH" value="16" />
   <parameter name="g_FB_HEIGHT" value="100" />
   <parameter name="g_FB_WIDTH" value="100" />
   <parameter name="g_PIXEL_WIDTH" value="24" />

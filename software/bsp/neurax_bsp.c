@@ -120,9 +120,9 @@ int neurax_bsp_prepare(neurax_bsp_t *bsp)
         return -1;
     /* Re-arm edge-detected control logic: disable, wait, enable, and settle. */
     neurax_reg_write(bsp, REG_CMD, 0);
-    sleep_us(1000);
+    // sleep_us(1000);
     neurax_reg_write(bsp, REG_CMD, CMD_ENABLE);
-    sleep_us(1000);
+    // sleep_us(1000);
     return 0;
 }
 

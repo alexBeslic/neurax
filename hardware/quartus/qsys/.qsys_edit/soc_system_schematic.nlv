@@ -1,6 +1,6 @@
 # # File gsaved with Nlview version 6.3.8  2013-12-19 bk=1.2992 VDI=34 GEI=35
 # 
-preplace inst soc_system.neurax_avalon_accelerator_0 -pg 1 -lvl 6 -y 320
+preplace inst soc_system.neurax_avalon_accelerator_0 -pg 1 -lvl 6 -y 380
 preplace inst soc_system.hps_0.uart0 -pg 1
 preplace inst soc_system.DMA_neurax_write.rst_inst -pg 1
 preplace inst soc_system.DMA_neurax_read.dispatcher_internal -pg 1
@@ -12,7 +12,8 @@ preplace inst soc_system.hps_0.sdrctl -pg 1
 preplace inst soc_system.hps_0.gmac1 -pg 1
 preplace inst soc_system.hps_0.qspi -pg 1
 preplace inst soc_system.hps_0.sysmgr -pg 1
-preplace inst soc_system.DMA_neurax_write -pg 1 -lvl 5 -y 280
+preplace inst soc_system.DMA_neurax_write -pg 1 -lvl 5 -y 340
+preplace inst soc_system.DMA_neurax_read.read_mstr_internal -pg 1
 preplace inst soc_system.DMA_neurax_read.cb_inst -pg 1
 preplace inst soc_system.hps_0.l3regs -pg 1
 preplace inst soc_system.hps_0.usb0 -pg 1
@@ -23,7 +24,7 @@ preplace inst soc_system.hps_0.i2c1 -pg 1
 preplace inst soc_system.hps_0.fpgamgr -pg 1
 preplace inst soc_system.hps_0.bridges -pg 1
 preplace inst soc_system.hps_0.hps_io -pg 1
-preplace inst soc_system.DMA_neurax_read -pg 1 -lvl 7 -y 240
+preplace inst soc_system.DMA_neurax_read -pg 1 -lvl 7 -y 300
 preplace inst soc_system.hps_0.i2c2 -pg 1
 preplace inst soc_system.hps_0.wd_timer0 -pg 1
 preplace inst soc_system.hps_0.rstmgr -pg 1
@@ -42,7 +43,6 @@ preplace inst soc_system.hps_0.timer1 -pg 1
 preplace inst soc_system.hps_0.L2 -pg 1
 preplace inst soc_system.hps_0.eosc2 -pg 1
 preplace inst soc_system.hps_0.hps_io.border -pg 1
-preplace inst soc_system.DMA_neurax_read.write_mstr_internal -pg 1
 preplace inst soc_system.hps_0.scu -pg 1
 preplace inst soc_system.hps_0.dcan1 -pg 1
 preplace inst soc_system.hps_0.sdmmc -pg 1
@@ -57,26 +57,26 @@ preplace inst soc_system.hps_0.arm_a9_1 -pg 1
 preplace inst soc_system.hps_0.nand0 -pg 1
 preplace inst soc_system.hps_0.gpio2 -pg 1
 preplace inst soc_system.hps_0.arm_gic_0 -pg 1
-preplace inst soc_system.hps_0 -pg 1 -lvl 6 -y 50
-preplace inst soc_system.clk_0 -pg 1 -lvl 1 -y 40
-preplace inst soc_system.DMA_neurax_write.read_mstr_internal -pg 1
+preplace inst soc_system.hps_0 -pg 1 -lvl 6 -y 70
+preplace inst soc_system.clk_0 -pg 1 -lvl 1 -y 100
 preplace inst soc_system.DMA_neurax_write.dispatcher_internal -pg 1
 preplace inst soc_system.hps_0.f2s_periph_ref_clk -pg 1
 preplace inst soc_system.hps_0.fpga_interfaces -pg 1
-preplace inst soc_system.pll_0 -pg 1 -lvl 2 -y 40
+preplace inst soc_system.DMA_neurax_write.write_mstr_internal -pg 1
+preplace inst soc_system.pll_0 -pg 1 -lvl 2 -y 100
 preplace inst soc_system.hps_0.axi_sdram -pg 1
-preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(SLAVE)hps_0.f2h_sdram1_data,(MASTER)DMA_neurax_read.mm_write) 1 5 3 1340 250 NJ 200 2040
+preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(MASTER)DMA_neurax_write.mm_write,(SLAVE)hps_0.f2h_sdram1_data) 1 5 1 1270
 preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(SLAVE)pll_0.refclk,(MASTER)clk_0.clk) 1 1 1 N
 preplace netloc EXPORT<net_container>soc_system</net_container>(SLAVE)soc_system.reset,(SLAVE)clk_0.clk_in_reset) 1 0 1 NJ
-preplace netloc INTERCONNECT<net_container>soc_system</net_container>(SLAVE)DMA_neurax_write.reset_n,(SLAVE)DMA_neurax_read.reset_n,(SLAVE)pll_0.reset,(MASTER)clk_0.clk_reset,(SLAVE)neurax_avalon_accelerator_0.reset,(MASTER)hps_0.h2f_reset) 1 1 6 280 370 NJ 370 NJ 370 910 440 1340 310 1690
-preplace netloc FAN_OUT<net_container>soc_system</net_container>(SLAVE)DMA_neurax_read.descriptor_slave,(SLAVE)neurax_avalon_accelerator_0.avalon_slave_0,(SLAVE)DMA_neurax_read.csr,(SLAVE)DMA_neurax_write.csr,(MASTER)hps_0.h2f_lw_axi_master,(SLAVE)DMA_neurax_write.descriptor_slave) 1 4 3 930 240 1280 290 1770
+preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(SLAVE)DMA_neurax_write.st_sink,(MASTER)neurax_avalon_accelerator_0.avalon_source) 1 4 3 970 500 NJ 370 1700
+preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(SLAVE)hps_0.f2h_sdram0_data,(MASTER)DMA_neurax_read.mm_read) 1 5 3 1350 250 NJ 260 2080
 preplace netloc EXPORT<net_container>soc_system</net_container>(SLAVE)clk_0.clk_in,(SLAVE)soc_system.clk) 1 0 1 NJ
-preplace netloc FAN_OUT<net_container>soc_system</net_container>(SLAVE)DMA_neurax_write.csr_irq,(SLAVE)DMA_neurax_read.csr_irq,(MASTER)hps_0.f2h_irq0) 1 4 3 950 420 NJ 270 1730
-preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(SLAVE)DMA_neurax_read.st_sink,(MASTER)neurax_avalon_accelerator_0.avalon_source) 1 6 1 N
-preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(MASTER)DMA_neurax_write.mm_read,(SLAVE)hps_0.f2h_sdram0_data) 1 5 1 1260
-preplace netloc EXPORT<net_container>soc_system</net_container>(SLAVE)hps_0.hps_io,(SLAVE)soc_system.hps_0_io) 1 0 6 NJ 140 NJ 140 NJ 140 NJ 140 NJ 140 NJ
-preplace netloc EXPORT<net_container>soc_system</net_container>(SLAVE)soc_system.hps_0_ddr,(SLAVE)hps_0.memory) 1 0 6 NJ 200 NJ 200 NJ 200 NJ 200 NJ 200 NJ
-preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(MASTER)DMA_neurax_write.st_source,(SLAVE)neurax_avalon_accelerator_0.avalon_sink) 1 5 1 N
-preplace netloc FAN_OUT<net_container>soc_system</net_container>(SLAVE)hps_0.f2h_sdram0_clock,(SLAVE)hps_0.h2f_lw_axi_clock,(SLAVE)DMA_neurax_write.clock,(SLAVE)hps_0.f2h_sdram1_clock,(SLAVE)neurax_avalon_accelerator_0.clk,(MASTER)pll_0.outclk0,(SLAVE)DMA_neurax_read.clock) 1 2 5 460 220 NJ 220 910 220 1300 230 1750
-levelinfo -pg 1 0 70 2080
-levelinfo -hier soc_system 80 110 330 530 890 1120 1480 1910 2060
+preplace netloc EXPORT<net_container>soc_system</net_container>(SLAVE)hps_0.memory,(SLAVE)soc_system.hps_0_ddr) 1 0 6 NJ 240 NJ 240 NJ 240 NJ 240 NJ 240 NJ
+preplace netloc FAN_OUT<net_container>soc_system</net_container>(SLAVE)DMA_neurax_write.csr,(SLAVE)DMA_neurax_read.csr,(MASTER)hps_0.h2f_lw_axi_master,(SLAVE)DMA_neurax_read.descriptor_slave,(SLAVE)DMA_neurax_write.descriptor_slave,(SLAVE)neurax_avalon_accelerator_0.avalon_slave_0) 1 4 3 930 520 1310 290 1780
+preplace netloc FAN_OUT<net_container>soc_system</net_container>(SLAVE)hps_0.f2h_sdram0_clock,(SLAVE)DMA_neurax_write.clock,(SLAVE)hps_0.h2f_lw_axi_clock,(MASTER)pll_0.outclk0,(SLAVE)neurax_avalon_accelerator_0.clk,(SLAVE)DMA_neurax_read.clock,(SLAVE)hps_0.f2h_sdram1_clock) 1 2 5 NJ 110 NJ 110 950 210 1290 270 NJ
+preplace netloc INTERCONNECT<net_container>soc_system</net_container>(MASTER)hps_0.h2f_reset,(MASTER)clk_0.clk_reset,(SLAVE)pll_0.reset,(SLAVE)neurax_avalon_accelerator_0.reset,(SLAVE)DMA_neurax_read.reset_n,(SLAVE)DMA_neurax_write.reset_n) 1 1 6 280 170 NJ 170 NJ 170 910 300 1250 310 1740
+preplace netloc POINT_TO_POINT<net_container>soc_system</net_container>(MASTER)DMA_neurax_read.st_source,(SLAVE)neurax_avalon_accelerator_0.avalon_sink) 1 5 3 1350 330 NJ 440 2080
+preplace netloc EXPORT<net_container>soc_system</net_container>(SLAVE)soc_system.hps_0_io,(SLAVE)hps_0.hps_io) 1 0 6 NJ 190 NJ 190 NJ 190 NJ 190 NJ 160 NJ
+preplace netloc FAN_OUT<net_container>soc_system</net_container>(MASTER)hps_0.f2h_irq0,(SLAVE)DMA_neurax_read.csr_irq,(SLAVE)DMA_neurax_write.csr_irq) 1 4 3 970 130 NJ 30 1820
+levelinfo -pg 1 0 70 2120
+levelinfo -hier soc_system 80 110 330 530 890 1120 1490 1940 2100

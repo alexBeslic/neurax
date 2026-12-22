@@ -99,10 +99,10 @@ struct msgdma_reg {
  * Buffer / transfer constants (must match kernel driver and FPGA generics)
  * ------------------------------------------------------------------------- */
 #define DMA_BUF_SIZE        (1u << 20)          /* 1 MB per TX/RX buffer    */
-#define MSGDMA_DESCRIPTOR_FIFO_DEPTH 128u       /* Qsys m2s descriptor FIFO */
+#define MSGDMA_DESCRIPTOR_FIFO_DEPTH 64u        /* Qsys depth for both DMA instances */
 
-/* Must not exceed MAX_BYTE configured for the Neurax mSGDMA instances in Qsys. */
-#define MSGDMA_MAX_TRANSFER_BYTES 4096u
+/* Must match MAX_BYTE on both Neurax mSGDMA instances in the generated Qsys IP. */
+#define MSGDMA_MAX_TRANSFER_BYTES (64u * 1024u)
 
 /* Timeouts (microseconds) */
 #define SOF_TIMEOUT_US      200000u  /* 200 ms: SOF should complete quickly  */

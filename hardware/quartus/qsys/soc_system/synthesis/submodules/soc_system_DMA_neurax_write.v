@@ -45,7 +45,7 @@ module soc_system_DMA_neurax_write (
 		.MODE                        (2),
 		.RESPONSE_PORT               (2),
 		.DESCRIPTOR_INTERFACE        (0),
-		.DESCRIPTOR_FIFO_DEPTH       (128),
+		.DESCRIPTOR_FIFO_DEPTH       (64),
 		.ENHANCED_FEATURES           (0),
 		.DESCRIPTOR_WIDTH            (128),
 		.DESCRIPTOR_BYTEENABLE_WIDTH (16)
@@ -90,8 +90,8 @@ module soc_system_DMA_neurax_write (
 
 	write_master #(
 		.DATA_WIDTH                     (32),
-		.LENGTH_WIDTH                   (13),
-		.FIFO_DEPTH                     (256),
+		.LENGTH_WIDTH                   (17),
+		.FIFO_DEPTH                     (64),
 		.STRIDE_ENABLE                  (0),
 		.BURST_ENABLE                   (0),
 		.PACKET_ENABLE                  (1),
@@ -100,7 +100,7 @@ module soc_system_DMA_neurax_write (
 		.BYTE_ENABLE_WIDTH              (4),
 		.BYTE_ENABLE_WIDTH_LOG2         (2),
 		.ADDRESS_WIDTH                  (32),
-		.FIFO_DEPTH_LOG2                (8),
+		.FIFO_DEPTH_LOG2                (6),
 		.SYMBOL_WIDTH                   (8),
 		.NUMBER_OF_SYMBOLS              (4),
 		.NUMBER_OF_SYMBOLS_LOG2         (2),
@@ -112,7 +112,7 @@ module soc_system_DMA_neurax_write (
 		.MAX_BURST_COUNT                (1),
 		.FIFO_SPEED_OPTIMIZATION        (1),
 		.STRIDE_WIDTH                   (1),
-		.ACTUAL_BYTES_TRANSFERRED_WIDTH (14)
+		.ACTUAL_BYTES_TRANSFERRED_WIDTH (18)
 	) write_mstr_internal (
 		.clk                (clock_clk),                                      //             Clock.clk
 		.reset              (~reset_n_reset_n),                               //       Clock_reset.reset
