@@ -20,7 +20,6 @@
 #define MSGDMA_UIO_H
 
 #include <stdint.h>
-#include "neurax_ram_layout.h"
 
 /* ---------------------------------------------------------------------------
  * LW-H2F bridge layout (byte offsets from base 0xFF200000)
@@ -28,7 +27,6 @@
 #define LW_BRIDGE_BASE      0xFF200000u
 #define LW_BRIDGE_SPAN      0x00200000u   /* 2 MB — full LW bridge range */
 
-#define NEURAX_REG_OFFSET   0x000u        /* Neurax control register block  */
 #define MSGDMA0_OFFSET      0x040u        /* mSGDMA0: m2s (HPS→FPGA write)  */
 #define MSGDMA1_OFFSET      0x080u        /* mSGDMA1: s2m (FPGA→HPS read)   */
 
@@ -105,9 +103,6 @@ struct msgdma_reg {
 
 /* Must not exceed MAX_BYTE configured for the Neurax mSGDMA instances in Qsys. */
 #define MSGDMA_MAX_TRANSFER_BYTES 4096u
-
-/* Backward-compatible name used by the legacy test; this is physical RAM. */
-#define FPGA_OUTPUT_SIZE    FPGA_RAM_BYTES
 
 /* Timeouts (microseconds) */
 #define SOF_TIMEOUT_US      200000u  /* 200 ms: SOF should complete quickly  */

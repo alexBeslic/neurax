@@ -1,8 +1,13 @@
+/**
+ * @file neurax_uio_backend.c
+ * @brief Convert ONNX tensor operations into BSP calls on the FPGA.
+ *
+ * Each call validates graph/tile shapes, packs Q24.8 words, transfers a RAM
+ * image, starts the requested accelerator operation, and decodes its output.
+ * Per-stage and FPGA cycle timings are accumulated for diagnostics.
+ */
 #define _POSIX_C_SOURCE 200809L
-#define NEURAX_UIO_HELPERS_ONLY
-#include "../driver/uio/neurax_uio_test_conv.c"
-#undef NEURAX_UIO_HELPERS_ONLY
-
+#include "../bsp/neurax_bsp.h"
 #include "neurax_hps_ops.h"
 #include "neurax_tiling.h"
 #include "neurax_uio_backend.h"
@@ -10,13 +15,23 @@
 #include <float.h>
 #include <math.h>
 #include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
-#define UIO_CMD_OP_POOLING    (1u << 1)
-#define UIO_CMD_OP_ACTIVATION (2u << 1)
 #define NEURAX_FPGA_CLOCK_HZ 50000000ULL
+#define NEURAX_OPERATION_TIMEOUT_US 50000000u
+
+static uint64_t now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000);
+}
 
 struct neurax_uio_backend {
-    struct neurax_uio_ctx ctx;
+    neurax_bsp_t bsp;
     int byte_swap_words;
     size_t conv_tile_count;
     uint64_t pack_us;
@@ -76,121 +91,63 @@ static int quantize_scaled(float value, double scale, int32_t *result)
 
 static uint32_t encode_word(uint32_t value, int byte_swap_words)
 {
-    return byte_swap_words ? byte_swap32(value) : value;
+    return byte_swap_words ? neurax_bsp_byte_swap32(value) : value;
 }
 
-static void pause_us(uint32_t microseconds)
-{
-    struct timespec delay = {
-        .tv_sec = microseconds / 1000000u,
-        .tv_nsec = (long)(microseconds % 1000000u) * 1000L
-    };
-    nanosleep(&delay, NULL);
-}
-
-static int start_conv(struct neurax_uio_ctx *ctx, uint32_t kernel,
+static int start_conv(neurax_bsp_t *bsp, uint32_t kernel,
                       uint32_t stride, uint32_t input_channels,
                       uint32_t output_channels, uint32_t frame_height,
                       uint32_t frame_width, uint32_t *fpga_cycles_out)
 {
-    volatile uint32_t status;
-    uint64_t deadline;
-    uint64_t next_report;
-
+    /* Tile callbacks use padding-free frames; the tiler has materialized pads. */
     if (fpga_cycles_out)
         *fpga_cycles_out = 0;
-
-    ctx->neurax->reg_cmd = 0;
-    usleep_ms(1);
-    ctx->neurax->reg_cmd = CMD_ENABLE;
-    usleep_ms(1);
-    ctx->neurax->reg_config = NEURAX_FRAME_CONFIG(frame_height, frame_width);
-    ctx->neurax->reg_conv_config_0 = (kernel << 24) | stride;
-    ctx->neurax->reg_conv_config_1 = (output_channels << 8) | input_channels;
-    ctx->neurax->reg_batch_size = 1;
-    __sync_synchronize();
-
-    ctx->neurax->reg_cmd = CMD_ENABLE | CMD_OP_CONV | CMD_START;
-    __sync_synchronize();
-    pause_us(10);
-    ctx->neurax->reg_cmd = CMD_ENABLE | CMD_OP_CONV;
-
-    deadline = now_us() + DMA_TIMEOUT_US;
-    next_report = now_us() + 2000000u;
-    do {
-        status = ctx->neurax->reg_status;
-        if (status & NEURAX_STATUS_ERROR) {
-            fprintf(stderr, "[UIO tile] FPGA rejected Conv (STATUS=0x%08x)\n",
-                    status);
-            if (kernel <= frame_height && kernel <= frame_width && stride != 0) {
-                const uint32_t frame_out =
-                    (frame_height - kernel) / stride + 1u;
-                const uint32_t frame_out_w =
-                    (frame_width - kernel) / stride + 1u;
-                const uint32_t layout_words =
-                    frame_height * frame_width *
-                        input_channels +
-                    kernel * kernel * input_channels * output_channels +
-                    output_channels + frame_out * frame_out_w * output_channels;
-                fprintf(stderr,
-                        "[UIO tile] Conv cfg: kernel=%u stride=%u in_ch=%u "
-                        "out_ch=%u batch=%u frame=%ux%u cfg0=0x%08x "
-                        "cfg1=0x%08x estimated RAM=%u/%u words\n",
-                        kernel, stride, input_channels, output_channels,
-                        ctx->neurax->reg_batch_size, frame_height, frame_width,
-                        ctx->neurax->reg_conv_config_0,
-                        ctx->neurax->reg_conv_config_1, layout_words,
-                        NEURAX_FPGA_RAM_WORD_CAPACITY);
-            }
-            return -1;
+    const neurax_conv_config_t config = {
+        .kernel_size = kernel, .stride = stride, .padding = 0,
+        .input_channels = input_channels, .output_channels = output_channels
+    };
+    uint32_t status = 0;
+    if (neurax_bsp_prepare(bsp) < 0 ||
+        neurax_set_frame_size(bsp, frame_height, frame_width) < 0 ||
+        neurax_config_conv(bsp, &config) < 0 ||
+        neurax_set_batch_size(bsp, 1) < 0 ||
+        neurax_start(bsp, OP_CONVOLUTION) < 0 ||
+        neurax_wait_done_timeout(bsp, NEURAX_OPERATION_TIMEOUT_US,
+                                 &status, fpga_cycles_out) < 0) {
+        fprintf(stderr, "[UIO tile] Conv failed (STATUS=0x%08x)\n", status);
+        if (kernel <= frame_height && kernel <= frame_width && stride != 0) {
+            const uint32_t frame_out = (frame_height - kernel) / stride + 1u;
+            const uint32_t frame_out_w = (frame_width - kernel) / stride + 1u;
+            const uint32_t layout_words = frame_height * frame_width * input_channels +
+                kernel * kernel * input_channels * output_channels +
+                output_channels + frame_out * frame_out_w * output_channels;
+            fprintf(stderr,
+                    "[UIO tile] Conv cfg: kernel=%u stride=%u in_ch=%u "
+                    "out_ch=%u batch=%u frame=%ux%u cfg0=0x%08x "
+                    "cfg1=0x%08x estimated RAM=%u/%u words\n",
+                    kernel, stride, input_channels, output_channels,
+                    neurax_reg_read(bsp, REG_BATCH_SIZE), frame_height,
+                    frame_width, neurax_reg_read(bsp, REG_CONV_CONFIG_0),
+                    neurax_reg_read(bsp, REG_CONV_CONFIG_1), layout_words,
+                    FPGA_RAM_WORDS);
         }
-        if (status & STATUS_DONE) {
-            if (fpga_cycles_out)
-                *fpga_cycles_out = ctx->neurax->reg_debug_cycles;
-            return 0;
-        }
-        if (now_us() >= next_report) {
-            fprintf(stderr, "[UIO tile] waiting for Conv completion (STATUS=0x%08x)\n",
-                    status);
-            next_report = now_us() + 2000000u;
-        }
-        usleep_ms(1);
-    } while (now_us() < deadline);
-
-    fprintf(stderr, "[UIO tile] Conv timeout (STATUS=0x%08x)\n", status);
-    return -1;
+        return -1;
+    }
+    return 0;
 }
 
-static int start_simple_operation(struct neurax_uio_ctx *ctx,
-                                  uint32_t operation_select)
+static int start_simple_operation(neurax_bsp_t *bsp, uint32_t operation)
 {
-    volatile uint32_t status;
-    uint64_t deadline;
-    ctx->neurax->reg_cmd = 0;
-    usleep_ms(1);
-    ctx->neurax->reg_cmd = CMD_ENABLE;
-    usleep_ms(1);
-    ctx->neurax->reg_batch_size = 1;
-    __sync_synchronize();
-    ctx->neurax->reg_cmd = CMD_ENABLE | operation_select | CMD_START;
-    __sync_synchronize();
-    pause_us(10);
-    ctx->neurax->reg_cmd = CMD_ENABLE | operation_select;
-
-    deadline = now_us() + DMA_TIMEOUT_US;
-    do {
-        status = ctx->neurax->reg_status;
-        if (status & NEURAX_STATUS_ERROR) {
-            fprintf(stderr, "[UIO tile] FPGA rejected operation (STATUS=0x%08x)\n",
-                    status);
-            return -1;
-        }
-        if (status & STATUS_DONE)
-            return 0;
-        usleep_ms(1);
-    } while (now_us() < deadline);
-    fprintf(stderr, "[UIO tile] operation timeout (STATUS=0x%08x)\n", status);
-    return -1;
+    /* ReLU/Pool share the same safe enable, batch-size, START, and wait sequence. */
+    uint32_t status = 0;
+    if (neurax_bsp_prepare(bsp) < 0 || neurax_set_batch_size(bsp, 1) < 0 ||
+        neurax_start(bsp, operation) < 0 ||
+        neurax_wait_done_timeout(bsp, NEURAX_OPERATION_TIMEOUT_US,
+                                 &status, NULL) < 0) {
+        fprintf(stderr, "[UIO tile] operation failed (STATUS=0x%08x)\n", status);
+        return -1;
+    }
+    return 0;
 }
 
 static int upload_ram_image(struct neurax_uio_backend *backend,
@@ -198,30 +155,19 @@ static int upload_ram_image(struct neurax_uio_backend *backend,
 {
     if (!ram || word_count == 0 || word_count > FPGA_RAM_WORDS)
         return -1;
-    const size_t byte_count = (size_t)word_count * sizeof(*ram);
-    return neurax_dma_write(&backend->ctx, ram, byte_count) ==
-           (ssize_t)byte_count ? 0 : -1;
+    return neurax_ram_write_words(&backend->bsp, ram, word_count);
 }
 
 static int read_ram_words(struct neurax_uio_backend *backend,
                           uint32_t start_word, uint32_t word_count,
                           int32_t *destination)
 {
-    struct neurax_uio_ctx *ctx = &backend->ctx;
-    const uint32_t chunk_words = MSGDMA_MAX_TRANSFER_BYTES / sizeof(uint32_t);
-    uint32_t *rx_words = (uint32_t *)ctx->rx_buf;
-    for (uint32_t offset = 0; offset < word_count; offset += chunk_words) {
-        uint32_t count = word_count - offset;
-        if (count > chunk_words)
-            count = chunk_words;
-        if (readback_ram_chunk(ctx, start_word + offset, count) < 0)
-            return -1;
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t raw = rx_words[start_word + offset + i];
-            destination[offset + i] = (int32_t)encode_word(
-                raw, backend->byte_swap_words);
-        }
-    }
+    if (neurax_ram_read_words(&backend->bsp, start_word, word_count,
+                              (uint32_t *)destination) < 0)
+        return -1;
+    for (uint32_t i = 0; i < word_count; ++i)
+        destination[i] = (int32_t)encode_word((uint32_t)destination[i],
+                                              backend->byte_swap_words);
     return 0;
 }
 
@@ -230,7 +176,9 @@ void *neurax_uio_backend_open(int byte_swap_words)
     struct neurax_uio_backend *backend = calloc(1, sizeof(*backend));
     if (!backend)
         return NULL;
-    if (neurax_uio_init(&backend->ctx) < 0) {
+    if (neurax_bsp_init(&backend->bsp) < 0 ||
+        neurax_check_id(&backend->bsp) < 0) {
+        neurax_bsp_deinit(&backend->bsp);
         free(backend);
         return NULL;
     }
@@ -270,7 +218,7 @@ void neurax_uio_backend_close(void *opaque)
         }
         fflush(stderr);
     }
-    neurax_uio_deinit(&backend->ctx);
+    neurax_bsp_deinit(&backend->bsp);
     free(backend);
 }
 
@@ -282,7 +230,6 @@ int neurax_uio_backend_conv_tile(void *opaque,
                                  float *output_nhwc)
 {
     struct neurax_uio_backend *backend = opaque;
-    struct neurax_uio_ctx *ctx;
     struct neurax_ram_layout layout;
     uint32_t *ram = NULL;
     int32_t *quantized = NULL;
@@ -294,7 +241,6 @@ int neurax_uio_backend_conv_tile(void *opaque,
     uint64_t tile_pack_us = 0, tile_upload_us = 0;
     uint64_t tile_compute_us = 0, tile_readback_us = 0;
     uint32_t tile_fpga_cycles = 0;
-    ssize_t upload_result;
     int operation_result;
     int result = -1;
 
@@ -325,7 +271,6 @@ int neurax_uio_backend_conv_tile(void *opaque,
                 tile->output_channel_count);
         fflush(stderr);
     }
-    ctx = &backend->ctx;
     phase_start = now_us();
 
     if (neurax_layout_conv(&layout,
@@ -356,6 +301,7 @@ int neurax_uio_backend_conv_tile(void *opaque,
     if (!ram || !quantized)
         goto cleanup;
 
+    /* Bound accumulator magnitude before selecting independent input/weight scales. */
     for (size_t i = 0; i < input_count; ++i) {
         const double magnitude = fabs((double)input_nhwc[i]);
         if (!isfinite(magnitude))
@@ -394,6 +340,7 @@ int neurax_uio_backend_conv_tile(void *opaque,
     if (!(output_scale > 0.0) || !isfinite(output_scale))
         goto cleanup;
 
+    /* Quantize to signed Q24.8, retaining channel/kernel memory order from tiler. */
     for (size_t i = 0; i < input_count; ++i) {
         if (quantize_scaled(input_nhwc[i], input_scale, &quantized[i]) < 0)
             goto cleanup;
@@ -431,11 +378,12 @@ int neurax_uio_backend_conv_tile(void *opaque,
     backend->pack_us += tile_pack_us;
 
     phase_start = now_us();
-    upload_result = neurax_dma_write(ctx, ram,
-                                     (size_t)layout.end_word * sizeof(*ram));
+    /* The tile lifecycle is pack -> upload -> run -> read/dequantize. */
+    operation_result = neurax_ram_write_words(&backend->bsp, ram,
+                                               layout.end_word);
     tile_upload_us = now_us() - phase_start;
     backend->upload_us += tile_upload_us;
-    if (upload_result != (ssize_t)((size_t)layout.end_word * sizeof(*ram))) {
+    if (operation_result < 0) {
         fprintf(stderr, "[UIO tile] RAM upload failed on Conv tile %zu\n",
             backend->conv_tile_count);
         goto cleanup;
@@ -444,7 +392,7 @@ int neurax_uio_backend_conv_tile(void *opaque,
         fprintf(stderr, "[UIO tile] RAM upload complete; starting Conv tile %zu\n",
                 backend->conv_tile_count);
     phase_start = now_us();
-    operation_result = start_conv(ctx, (uint32_t)tile->effective_kernel,
+    operation_result = start_conv(&backend->bsp, (uint32_t)tile->effective_kernel,
                                   (uint32_t)tile->stride,
                                   (uint32_t)tile->input_channel_count,
                                   (uint32_t)tile->output_channel_count,
@@ -464,28 +412,21 @@ int neurax_uio_backend_conv_tile(void *opaque,
             backend->conv_tile_count, tile_fpga_cycles,
             (double)tile_fpga_cycles * 1000.0 / NEURAX_FPGA_CLOCK_HZ);
 
-    const uint32_t max_chunk_words = MSGDMA_MAX_TRANSFER_BYTES / sizeof(uint32_t);
-    uint32_t *rx_words = (uint32_t *)ctx->rx_buf;
     phase_start = now_us();
-    for (uint32_t offset = 0; offset < layout.output_words;
-         offset += max_chunk_words) {
-        uint32_t count = layout.output_words - offset;
-        if (count > max_chunk_words)
-            count = max_chunk_words;
-        if (readback_ram_chunk(ctx, layout.output_base + offset, count) < 0) {
-            tile_readback_us = now_us() - phase_start;
-            backend->readback_us += tile_readback_us;
-            goto cleanup;
-        }
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t raw = rx_words[layout.output_base + offset + i];
-            const int32_t fixed = (int32_t)encode_word(
-                raw, backend->byte_swap_words);
-            const size_t output_index = offset + i;
-            output_nhwc[output_index] =
-                (float)((double)fixed / (256.0 * output_scale));
-        }
+    uint32_t *raw_output = malloc((size_t)layout.output_words * sizeof(*raw_output));
+    if (!raw_output || neurax_ram_read_words(&backend->bsp, layout.output_base,
+                                              layout.output_words, raw_output) < 0) {
+        free(raw_output);
+        tile_readback_us = now_us() - phase_start;
+        backend->readback_us += tile_readback_us;
+        goto cleanup;
     }
+    for (uint32_t i = 0; i < layout.output_words; ++i) {
+        const int32_t fixed = (int32_t)encode_word(raw_output[i],
+                                                   backend->byte_swap_words);
+        output_nhwc[i] = (float)((double)fixed / (256.0 * output_scale));
+    }
+    free(raw_output);
     tile_readback_us = now_us() - phase_start;
     backend->readback_us += tile_readback_us;
     result = 0;
@@ -515,7 +456,7 @@ static int execute_relu(struct neurax_uio_backend *backend,
                         size_t tensor_count)
 {
     const neurax_tensor_t *input, *output;
-    /* Each FPGA activation pass needs input + output words in its 64K RAM. */
+    /* Each FPGA activation pass stores both tensors, so chunk at half of RAM. */
     const size_t max_chunk_words = FPGA_ACTIVATION_MAX_CHUNK_WORDS;
     uint32_t *ram = NULL;
     int32_t *fixed = NULL;
@@ -570,6 +511,7 @@ static int execute_relu(struct neurax_uio_backend *backend,
                     offset, count);
             goto cleanup;
         }
+        /* Auto-scale large values into Q24.8, then undo that scale after readback. */
         if (neurax_hps_quantize_q24_8_auto_scale(
                 input->data + offset, fixed, count, &input_scale) < 0) {
             for (size_t i = 0; i < count; ++i) {
@@ -596,14 +538,19 @@ static int execute_relu(struct neurax_uio_backend *backend,
                     offset, count, layout.end_word);
             goto cleanup;
         }
-        backend->ctx.neurax->reg_activation_config = ((uint32_t)count << 8);
-        backend->ctx.neurax->reg_activation_alpha = 0;
-        if (start_simple_operation(&backend->ctx, UIO_CMD_OP_ACTIVATION) < 0) {
+        const neurax_activation_config_t activation = {
+            .activation_type = ACT_RELU,
+            .tensor_size = (uint32_t)count,
+            .alpha = 0
+        };
+        if (neurax_config_activation(&backend->bsp, &activation) < 0 ||
+            start_simple_operation(&backend->bsp, OP_ACTIVATION) < 0) {
             fprintf(stderr,
                     "[UIO Relu] FPGA activation failed at offset=%zu count=%zu "
                     "cfg=0x%08x frame=0x%08x\n",
-                    offset, count, backend->ctx.neurax->reg_activation_config,
-                    backend->ctx.neurax->reg_config);
+                    offset, count,
+                    neurax_reg_read(&backend->bsp, REG_ACTIVATION_CONFIG),
+                    neurax_reg_read(&backend->bsp, REG_CONFIG));
             goto cleanup;
         }
         if (read_ram_words(backend, layout.output_base, layout.output_words,
@@ -686,6 +633,7 @@ static int execute_maxpool(struct neurax_uio_backend *backend,
         output->dims[2] != expected_h || output->dims[3] != expected_w)
         return -1;
 
+    /* Pick the largest channel group whose padded input and output fit FPGA RAM. */
     for (size_t channels = input->dims[1] < 16 ? input->dims[1] : 16;
          channels > 0; --channels) {
         struct neurax_ram_layout candidate;
@@ -720,6 +668,7 @@ static int execute_maxpool(struct neurax_uio_backend *backend,
                                    (uint32_t)channels, 1) < 0)
                 goto cleanup;
             memset(ram, 0, (size_t)layout.end_word * sizeof(*ram));
+            /* Materialize NCHW input as interleaved NHWC, using -infinity pad. */
             for (size_t y = 0; y < padded_h; ++y) {
                 for (size_t x = 0; x < padded_w; ++x) {
                     for (size_t c = 0; c < channels; ++c) {
@@ -744,12 +693,16 @@ static int execute_maxpool(struct neurax_uio_backend *backend,
             }
             if (upload_ram_image(backend, ram, layout.end_word) < 0)
                 goto cleanup;
-            backend->ctx.neurax->reg_config =
-                NEURAX_FRAME_CONFIG((uint32_t)padded_h, (uint32_t)padded_w);
-            backend->ctx.neurax->reg_pool_config =
-                ((uint32_t)channels << 24) | ((uint32_t)stride << 8) |
-                (uint32_t)window; /* MAX pool, no padding */
-            if (start_simple_operation(&backend->ctx, UIO_CMD_OP_POOLING) < 0 ||
+            const neurax_pool_config_t pool = {
+                .pool_size = (uint32_t)window,
+                .stride = (uint32_t)stride,
+                .pool_type = POOL_MAX,
+                .channels = (uint32_t)channels
+            };
+            if (neurax_set_frame_size(&backend->bsp, (uint32_t)padded_h,
+                                      (uint32_t)padded_w) < 0 ||
+                neurax_config_pool(&backend->bsp, &pool) < 0 ||
+                start_simple_operation(&backend->bsp, OP_POOLING) < 0 ||
                 read_ram_words(backend, layout.output_base,
                                layout.output_words, fixed) < 0)
                 goto cleanup;
@@ -781,6 +734,7 @@ int neurax_uio_backend_execute(void *opaque,
                                const neurax_tensor_t *tensors,
                                size_t tensor_count)
 {
+    /* Graph dispatcher selects only operations implemented by this backend. */
     struct neurax_uio_backend *backend = opaque;
     if (!backend || !node || !tensors)
         return -1;

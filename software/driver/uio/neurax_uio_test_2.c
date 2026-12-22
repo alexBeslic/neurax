@@ -31,6 +31,7 @@
 
 #include "msgdma_uio.h"
 #include "neurax_regs.h"
+#include "../../bsp/neurax_ram_layout.h"
 
 /* ---------------------------------------------------------------------------
  * Neurax accelerator register map (LW bridge offset 0x000, same page as mSGDMAs)
@@ -56,8 +57,7 @@
 #define Q24_8_ZERO      0x00000000u
 
 /* Full altsyncram integrity test constants (derived from msgdma_uio.h) */
-#define FPGA_RAM_WORDS    (FPGA_OUTPUT_SIZE / sizeof(uint32_t)) /* 23000 words */
-#define FPGA_RAM_BYTES    FPGA_OUTPUT_SIZE                     /* 92000 bytes */
+#define FPGA_OUTPUT_SIZE  FPGA_RAM_BYTES
 #define MAX_PRINT_ERRORS  32u  /* cap per-mismatch output for readability    */
 
 /* ---------------------------------------------------------------------------

@@ -1,3 +1,11 @@
+/**
+ * @file neurax_graph.h
+ * @brief In-memory tensor graph and execution interface for Neurax ONNX models.
+ *
+ * Model loading produces tensors and ordered nodes; this layer dispatches CPU
+ * operators locally and FPGA operators through callbacks supplied by the
+ * caller. FPGA register/DMA details are intentionally kept out of this API.
+ */
 #ifndef NEURAX_GRAPH_H
 #define NEURAX_GRAPH_H
 
@@ -7,14 +15,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/** Runtime tensor descriptor. Dimensions are stored in ONNX logical order. */
 typedef struct {
+    /** Float32 tensor values; memory is owned only when owns_data is nonzero. */
     float *data;
+    /** Array of rank dimension sizes. */
     size_t *dims;
+    /** Number of entries in dims. */
     size_t rank;
+    /** Product of all dimensions. */
     size_t count;
+    /** Nonzero if neurax_tensor_alloc() allocated data/dims. */
     int owns_data;
 } neurax_tensor_t;
 
+/** Operator kind represented by one graph node. */
 typedef enum {
     NEURAX_OP_LRN,
     NEURAX_OP_GEMM,
@@ -26,6 +41,7 @@ typedef enum {
     NEURAX_OP_FPGA_MAXPOOL
 } neurax_op_t;
 
+/** One operation and indices of its input/output tensors in neurax_graph_t. */
 typedef struct {
     neurax_op_t op;
     const char *name;
@@ -51,6 +67,10 @@ typedef struct {
     } attr;
 } neurax_node_t;
 
+/**
+ * @brief Callback for graph-level FPGA operators such as ReLU and MaxPool.
+ * @return 0 when execution succeeds, nonzero on unsupported configuration/error.
+ */
 typedef int (*neurax_fpga_execute_fn)(void *user,
                                       const neurax_node_t *node,
                                       const neurax_tensor_t *tensors,
@@ -68,13 +88,28 @@ typedef struct {
     void *fpga_conv_user;
 } neurax_graph_t;
 
-/* Tensor descriptors must be zero-initialized before first allocation. */
-/* Allocates a tensor in HPS system memory (DDR-backed Linux process memory). */
+/**
+ * @brief Allocate float data and shape storage for a tensor.
+ *
+ * The descriptor must be zero-initialized before its first allocation. The
+ * resulting float buffer resides in HPS process memory, not FPGA RAM.
+ * @param tensor Descriptor to initialize.
+ * @param dims Shape values to copy.
+ * @param rank Number of dimensions.
+ * @return 0 on success, -1 on invalid dimensions or allocation failure.
+ */
 int neurax_tensor_alloc(neurax_tensor_t *tensor,
                         const size_t *dims, size_t rank);
+
+/** @brief Free owned tensor storage and clear its descriptor. */
 void neurax_tensor_release(neurax_tensor_t *tensor);
 
-/* Executes nodes in order. Unsupported/missing FPGA callbacks are errors. */
+/**
+ * @brief Execute graph nodes in order, dispatching to CPU or FPGA callbacks.
+ * @param graph Graph, tensors, nodes, and execution callbacks.
+ * @param failed_node Optional output for the index of the node that failed.
+ * @return 0 when all nodes complete; -1 on invalid graph or operator failure.
+ */
 int neurax_graph_run(neurax_graph_t *graph, size_t *failed_node);
 
 #endif
