@@ -1,60 +1,41 @@
-# Makefile — Neurax UIO driver + userspace test
-#
-# Targets:
-#   all        build kernel module AND userspace test
-#   module     build neurax_uio.ko (cross-compiled for ARM)
-#   userspace  build convolution, activation, pooling, and pipeline tests
-#   install    copy outputs to NFS root for deployment
-#   clean
-#
-# Requires the kernel source tree to have been configured with:
-#   make ARCH=arm CROSS_COMPILE=... socfpga_defconfig
-#   make ARCH=arm CROSS_COMPILE=... (modules_prepare)
-
+# Neurax UIO kernel module and low-level userspace transport build.
 TOOLCHAIN_DIR := $(realpath ../../../toolchain/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf)
-CROSS_COMPILE := $(TOOLCHAIN_DIR)/bin/arm-none-linux-gnueabihf-
-KERNEL_SRC    := $(realpath ../../../sdcard/kernel/linux-socfpga)
-ARCH          := arm
-
-# Kernel module
+CROSS_COMPILE ?= $(TOOLCHAIN_DIR)/bin/arm-none-linux-gnueabihf-
+KERNEL_SRC ?= $(realpath ../../../sdcard/kernel/linux-socfpga)
+ARCH ?= arm
+CC := $(CROSS_COMPILE)gcc
+AR := $(CROSS_COMPILE)ar
+CFLAGS ?= -O2 -Wall -Wextra -Werror
+BUILD_DIR := build
+TRANSPORT_OBJ := $(BUILD_DIR)/neurax_uio_user.o
+TRANSPORT_LIB := $(BUILD_DIR)/libneurax_uio_transport.a
 obj-m += neurax_uio.o
 
-# NFS install path (update to match your setup)
-NFS_ROOT := .
-
 .PHONY: all module userspace install clean
-
 all: module userspace
 
 module:
 	$(MAKE) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) \
-		-C $(KERNEL_SRC) M=$(PWD) modules
+		-C $(KERNEL_SRC) M=$(CURDIR) modules
 
-userspace: neurax_uio_test_conv neurax_uio_test_activation neurax_uio_test_pooling neurax_uio_test_pipeline
+$(BUILD_DIR):
+	mkdir -p $@
 
-neurax_uio_test_conv: neurax_uio_test_conv.c msgdma_uio.h neurax_regs.h neurax_ram_layout.h
-	$(CROSS_COMPILE)gcc -O2 -Wall -Wextra -o $@ neurax_uio_test_conv.c 
+$(TRANSPORT_OBJ): neurax_uio_user.c neurax_uio_user.h msgdma_uio.h | $(BUILD_DIR)
+	$(CC) -std=c11 $(CFLAGS) -c $< -o $@
 
-neurax_uio_test_activation: neurax_uio_test_activation.c neurax_uio_test_conv.c msgdma_uio.h neurax_regs.h neurax_ram_layout.h
-	$(CROSS_COMPILE)gcc -O2 -Wall -Wextra -o $@ neurax_uio_test_activation.c
+$(TRANSPORT_LIB): $(TRANSPORT_OBJ)
+	$(AR) rcs $@ $^
 
-neurax_uio_test_pooling: neurax_uio_test_pooling.c neurax_uio_test_conv.c msgdma_uio.h neurax_regs.h neurax_ram_layout.h
-	$(CROSS_COMPILE)gcc -O2 -Wall -Wextra -o $@ neurax_uio_test_pooling.c
-
-neurax_uio_test_pipeline: neurax_uio_test_pipeline.c neurax_uio_test_conv.c msgdma_uio.h neurax_regs.h neurax_ram_layout.h
-	$(CROSS_COMPILE)gcc -O2 -Wall -Wextra -o $@ neurax_uio_test_pipeline.c
+userspace: $(TRANSPORT_LIB)
 
 UIO_KO := $(KERNEL_SRC)/drivers/uio/uio.ko
-
-install: module userspace
-	cp $(UIO_KO)        $(NFS_ROOT)/
-	cp neurax_uio.ko    $(NFS_ROOT)/
-	cp neurax_uio_test_conv  $(NFS_ROOT)/
-	cp neurax_uio_test_activation  $(NFS_ROOT)/
-	cp neurax_uio_test_pooling  $(NFS_ROOT)/
-	cp neurax_uio_test_pipeline  $(NFS_ROOT)/
+NFS_ROOT ?= .
+install: module
+	cp $(UIO_KO) $(NFS_ROOT)/
+	cp neurax_uio.ko $(NFS_ROOT)/
 
 clean:
 	$(MAKE) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) \
-		-C $(KERNEL_SRC) M=$(PWD) clean
-	rm -f neurax_uio_test_conv neurax_uio_test_activation neurax_uio_test_pooling neurax_uio_test_pipeline
+		-C $(KERNEL_SRC) M=$(CURDIR) clean
+	rm -rf $(BUILD_DIR)

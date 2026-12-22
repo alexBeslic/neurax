@@ -29,6 +29,9 @@
 
 #include "msgdma_uio.h"
 #include "neurax_regs.h"
+#include "../../bsp/neurax_ram_layout.h"
+
+#define FPGA_OUTPUT_SIZE FPGA_RAM_BYTES
 
 /* ---------------------------------------------------------------------------
  * Neurax accelerator register map (LW bridge offset 0x000, same page as mSGDMAs)

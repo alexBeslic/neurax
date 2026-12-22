@@ -330,6 +330,10 @@ static int run_conv(neurax_graph_t *graph, const neurax_node_t *node)
         actual_h == expected_h && actual_w == expected_w ? 0 : -1;
 }
 
+/**
+ * Dispatch one validated node. FPGA callbacks take priority; CPU evaluation
+ * for the FPGA-tagged ReLU/MaxPool nodes is allowed only when explicitly enabled.
+ */
 static int run_node(neurax_graph_t *graph, const neurax_node_t *node)
 {
     switch (node->op) {
@@ -470,6 +474,11 @@ static void dump_tensor(size_t node_index, const neurax_tensor_t *tensor,
         fprintf(stderr, "[tensor dump] incomplete write to %s\n", path);
 }
 
+/**
+ * Execute the graph in topological order, validating tensor indices before each
+ * dispatch. Optional environment switches report output ranges or dump raw
+ * float tensors for comparing intermediate ONNX results.
+ */
 int neurax_graph_run(neurax_graph_t *graph, size_t *failed_node)
 {
     const int trace_tensors = getenv("NEURAX_TRACE_TENSORS") != NULL;
